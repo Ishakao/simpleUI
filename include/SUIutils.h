@@ -1,27 +1,9 @@
 #pragma once
 
-#include <string>
+void SetConsoleUTF8();
 
-#if defined(_WIN32)
-#ifdef API_LIB_EXPORT
-#define API __declspec(dllexport)
-#else
-#define API __declspec(dllimport)
-#endif
-#else
-#define API __attribute__((visibility("default")))
-#endif
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-    API void SetConsoleUTF8();
 #ifdef _WIN32
-    API const wchar_t* GetFile();
+    const wchar_t* GetFile();
 #elif defined(__linux__)
-    API const char* GetFile();
-#endif
-
-#ifdef __cplusplus
-}
+    const char* GetFile();
 #endif

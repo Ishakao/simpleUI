@@ -1,4 +1,3 @@
-#define API_LIB_EXPORT
 #include "SUIutils.h"
 #include <string>
 #include <iostream>
@@ -13,7 +12,7 @@ inline Display* d = XOpenDisplay(nullptr);
 Window root = DefaultRootWindow(d);
 #endif
 
-extern "C" void SetConsoleUTF8() {
+void SetConsoleUTF8() {
 #ifdef _WIN32
 	SetConsoleOutputCP(CP_UTF8);
 	SetConsoleCP(CP_UTF8);
@@ -21,7 +20,7 @@ extern "C" void SetConsoleUTF8() {
 }
 
 #ifdef _WIN32
-extern "C" const wchar_t* GetFile() {
+const wchar_t* GetFile() {
 	static std::wstring result;
 	wchar_t filename[MAX_PATH] = L"";
 
@@ -41,7 +40,7 @@ extern "C" const wchar_t* GetFile() {
 	return L"";
 }
 #elif defined(__linux__) and !defined(ANDROID)
-extern "C" const char* GetFile() {
+const char* GetFile() {
 	static std::string result;
 	static bool inited = false;
 	if (!inited) {

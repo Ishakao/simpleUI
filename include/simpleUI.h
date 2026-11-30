@@ -2798,7 +2798,7 @@ class ParentInstance {
 	void SetDirectly(Instance*);
 
 	Instance* Parent = nullptr;
-	Instance* GetThis() const;
+	Instance* This = nullptr;
 public:
 	template<class T>
 	operator T*() const;
@@ -2826,7 +2826,7 @@ public:
 
 	void operator=(Instance* ptr);
 	void operator=(const ParentInstance& o) { *this = static_cast<Instance*>(o.Parent); }
-	ParentInstance(Instance* p) : Parent(p) {}
+	ParentInstance(Instance* t) : This(t) {}
 };
 
 class ChildrenInstance {
@@ -3146,17 +3146,15 @@ inline void ParentInstance::SetDirectly(Instance* ptr) {
 	Parent = ptr;
 }
 
-inline Instance* ParentInstance::GetThis() const {
-    return reinterpret_cast<Instance*>(reinterpret_cast<char*>(const_cast<ParentInstance*>(this)) - offsetof(Instance, Parent));
-}
-
 template<class T>
 inline ParentInstance::operator T*() const {
 	return static_cast<T*>(Parent);
 }
 
 inline void ParentInstance::operator=(Instance* ptr) {
-	GetThis()->SetParent(ptr);
+	if (This) {
+		This->SetParent(ptr);
+	}
 }
 
 // Create or get root object. It always a default Instance named "Root"
@@ -7145,20 +7143,11 @@ inline void Instance::DeleteAllChildren() {
 	}
 }
 
-inline Instance::Instance(Instance* p) : Parent(p), UniqueID(SIMPLEUI_CONTEXT::currentUniqueObjectID++) {
+inline Instance::Instance(Instance* p) : Parent(this), UniqueID(SIMPLEUI_CONTEXT::currentUniqueObjectID++) {
 	SIMPLEUI_CONTEXT::sceneDirty = true;
 	SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
 
-	if (p) {
-		p->Children.push_back(this);
-		p->childsAddedInFrame.push_back({UniqueID, this});
-		p->updateChildrenZIndex = true;
-
-		ScrollFrame* prob = (p->Class == SCROLLFRAME ? static_cast<ScrollFrame*>(p) : (ScrollFrame*)nullptr);
-		if (prob) {
-			prob->UpdateSectors(this);
-		}
-	}
+	Parent = p;
 }
 
 inline void Object2D::EventHandler() {

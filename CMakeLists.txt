@@ -9,7 +9,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDebugDLL")
+    elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    endif()
 else()
     set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
 endif()
@@ -44,11 +48,18 @@ if(NOT EXISTS "${LIB_DIR}/.deps_ok")
         )
     endif()
 
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(CMAKE_BUILD_TYPE_STR "-DCMAKE_BUILD_TYPE=Debug")
+    elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(CMAKE_BUILD_TYPE_STR "-DCMAKE_BUILD_TYPE=Release")
+    endif()
+
     execute_process(
         COMMAND ${CMAKE_COMMAND}
             -G "${CMAKE_GENERATOR}"
             -S "${CMAKE_SOURCE_DIR}/cmake/deps"
             -B "${CMAKE_BINARY_DIR}/deps_build"
+            ${CMAKE_BUILD_TYPE_STR}
             -DDEPS_PREFIX=${STAGE_DIR}
             -DDEPS_C_COMPILER=${CMAKE_C_COMPILER}
             -DDEPS_CXX_COMPILER=${CMAKE_CXX_COMPILER}
@@ -66,7 +77,7 @@ if(NOT EXISTS "${LIB_DIR}/.deps_ok")
     endif()
 
     execute_process(
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}/deps_build" --config Release
+        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}/deps_build" --config ${CMAKE_BUILD_TYPE}
         RESULT_VARIABLE DEPS_RES
     )
     if(NOT DEPS_RES EQUAL 0)
@@ -112,13 +123,13 @@ else()
 endif()
 
 sui_find(SUI_SDL3 SDL3-static SDL3)
-sui_find(SUI_FREETYPE freetype libfreetype)
+sui_find(SUI_FREETYPE freetype libfreetype freetyped)
 sui_find(SUI_HB harfbuzz)
 sui_find(SUI_HB_SUBSET harfbuzz-subset)
 sui_find(SUI_UTF8PROC utf8proc utf8proc_static libutf8proc)
 
-sui_find(SUI_PNG png16 png libpng16 libpng libpng16_static)
-sui_find(SUI_ZLIB z zs zlib zlibstatic libzs)
+sui_find(SUI_PNG png16 png libpng16 libpng libpng16_static libpng16_staticd)
+sui_find(SUI_ZLIB z zs zlib zlibstatic libzs zsd)
 
 set(SUI_HB_EXTRA "")
 foreach(n harfbuzz-gpu harfbuzz-raster harfbuzz-vector)

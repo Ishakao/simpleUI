@@ -4,7 +4,6 @@ project(simpleUI_deps NONE)
 include(ExternalProject)
 
 set(COMMON_ARGS
-    -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_INSTALL_PREFIX=${DEPS_PREFIX}
     -DCMAKE_PREFIX_PATH=${DEPS_PREFIX}
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5
@@ -28,11 +27,12 @@ else()
         -DCMAKE_CXX_COMPILER=${DEPS_CXX_COMPILER}
     )
     if(DEPS_COMPILER_ID STREQUAL "MSVC")
-        list(APPEND COMMON_ARGS
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-            -DSDL_FORCE_STATIC_VCRT=ON
-            -DUSE_MSVC_RUNTIME_LIBRARY_DLL=OFF
-        )
+        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+            set(DEPS_MSVC_RT MultiThreadedDebugDLL)
+        else()
+            set(DEPS_MSVC_RT MultiThreadedDLL)
+        endif()
+        list(APPEND COMMON_ARGS -DCMAKE_MSVC_RUNTIME_LIBRARY=${DEPS_MSVC_RT})
     endif()
 endif()
 

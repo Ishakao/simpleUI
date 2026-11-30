@@ -60,7 +60,7 @@ class GraphBuilder : public Object2D {
 		if (!atlas) return;
 		Texture atlasTex = atlas->texture();
 		if (atlasTex.id and atlasTex.mipmaps > 1) {
-			glGenerateTextureMipmap(atlasTex.id);
+			SIMPLEUI_CORE::GenTextureMipmaps(atlasTex);
 		}
 	}
 
@@ -209,7 +209,7 @@ class GraphBuilder : public Object2D {
 		}
 
 		texSize = { std::min(reqW, cached.size.x), std::min(reqH, cached.size.y) };
-		std::cout << cached.id << " " << cached.position.x << " " << cached.position.y << " " << cached.size.x << " " << cached.size.y << std::endl;
+		
 		if (BeginAtlasDraw(cached)) {
 			FT_TextManagement::DrawTextEx(font, str.c_str(), { 0.0f, 0.0f }, textParams.z, 0, { 255, 255, 255, 255 });
 			EndAtlasDraw(cached);
@@ -469,6 +469,15 @@ public:
 			std::max(1.0f, std::floorf(RealSize.x - leftSizeFull.x - 2.0f - static_cast<float>(BorderThickness) * 2.0f)),
 			std::max(1.0f, std::floorf(RealSize.y - 2.0f - static_cast<float>(BorderThickness) * 2.0f))
 		};
+
+		#ifdef SIMPLEUI_MOBILE
+			if (GPUdeadTexturedObjects) {
+				cachedTexture.id = 0;
+				cachedMin.id = 0;
+				cachedMax.id = 0;
+				GPUdeadTexturedObjects = false;
+			}
+		#endif
 
 		bool sizeChanged = wanted.x != textureSize.x or wanted.y != textureSize.y;
 		bool noGraphTex = !cachedTexture.id or !cachedTexture.currentAtlas;
@@ -1137,6 +1146,15 @@ public:
 			LastTextAreaSize.x != currentTextureButtonSize.x
 			or LastTextAreaSize.y != currentTextureButtonSize.y
 		);
+
+		#ifdef SIMPLEUI_MOBILE
+			if (GPUdeadTexturedObjects) {
+				for (button& but : buttons) {
+					but.tex.id = 0;
+				}
+				GPUdeadTexturedObjects = false;
+			}
+		#endif
 
 		for (button& but : buttons) {
 			if (but.textDirty or layoutChanged or (!but.Text.empty() and !but.tex.id)) {

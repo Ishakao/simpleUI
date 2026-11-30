@@ -6,7 +6,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
-#elif defined(__linux__)
+#elif defined(__linux__) and !defined(ANDROID)
 #include <X11/XKBlib.h>
 #include <gtk/gtk.h>
 inline Display* d = XOpenDisplay(nullptr);
@@ -40,7 +40,7 @@ extern "C" const wchar_t* GetFile() {
 	}
 	return L"";
 }
-#elif defined(__linux__)
+#elif defined(__linux__) and !defined(ANDROID)
 extern "C" const char* GetFile() {
 	static std::string result;
 	static bool inited = false;

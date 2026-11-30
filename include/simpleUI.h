@@ -138,7 +138,7 @@ using SIMPLEUI_CORE::RestoreWindow;
 using enum SIMPLEUI_CORE::ConfigFlags;
 using enum SIMPLEUI_CORE::KeyboardKey;
 
-#include "SUIutils.h" 
+#include "SUIutils.h"
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -186,7 +186,11 @@ using enum SIMPLEUI_CORE::KeyboardKey;
 #endif
 
 #ifndef MAX_TEXTURE_LIMIT
-	#define MAX_TEXTURE_LIMIT 16384
+	#ifdef GLES30
+		#define MAX_TEXTURE_LIMIT 4096
+	#else
+		#define MAX_TEXTURE_LIMIT 16384
+	#endif
 #endif
 
 #ifndef DEFAULT_ATLAS_SIZE
@@ -387,177 +391,347 @@ namespace SIMPLEUI_CONTEXT {
 	inline bool ALLOW_DEBUG = false;
 	inline bool ALLOW_FPS = false;
 
-	inline const char* RectangleRoundnessShaderVertexBytes = R"(
-		#version 460 core
+	#ifdef GLES30
+		#define SUI_GLSL_HEADER "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+	#else
+		#define SUI_GLSL_HEADER "#version 460 core\n"
+	#endif
 
-		layout(location = 0) in vec2 corner;
-		layout(location = 1) in vec4 iGradUV;
-		layout(location = 2) in vec2 iGradParams;
-		layout(location = 6) in vec4 iPosSize;
-		layout(location = 7) in vec4 iOriginRotZ;
-		layout(location = 8) in vec4 iDest;
-		layout(location = 9) in vec4 iUV;
-		layout(location = 10) in vec4 iColor;
-		layout(location = 11) in vec4 iBorderColor;
-		layout(location = 12) in float iInset;
-		layout(location = 13) in float iClip;
-		layout(location = 14) in float iShape;
+	#ifdef GLES30
+		inline const char* RectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
+			layout(location = 0) in vec2 corner;
+			layout(location = 1) in vec4 iGradUV;
+			layout(location = 2) in vec2 iGradParams;
+			layout(location = 6) in vec4 iPosSize;
+			layout(location = 7) in vec4 iOriginRotZ;
+			layout(location = 8) in vec4 iDest;
+			layout(location = 9) in vec4 iUV;
+			layout(location = 10) in vec4 iColor;
+			layout(location = 11) in vec4 iBorderColor;
+			layout(location = 12) in float iInset;
+			layout(location = 13) in float iClip;
+			layout(location = 14) in float iShape;
 
-		uniform mat4 mvp;
+			uniform mat4 mvp;
 
-		layout(location = 0) out vec2 fragLocal;
-		layout(location = 1) out vec2 fragUV;
-		layout(location = 2) out vec4 fragColor;
-		layout(location = 3) out vec2 fragWorld;
-		layout(location = 4) flat out vec4 fragBorderColor;
-		layout(location = 5) flat out float fragUseTex;
-		layout(location = 6) flat out vec2 fragSDBounds;
-		layout(location = 7) flat out float fragRadius;
-		layout(location = 8) flat out float fragBorderThickness;
-		layout(location = 9) flat out float fragInset;
-		layout(location = 10) flat out float fragClip;
-		layout(location = 11) flat out float fragShape;
-		layout(location = 12) flat out vec4 fragGradUV;
-		layout(location = 13) flat out vec2 fragGradParams;
+			out vec2 fragLocal;
+			out vec2 fragUV;
+			out vec4 fragColor;
+			out vec2 fragWorld;
+			flat out vec4 fragBorderColor;
+			flat out float fragUseTex;
+			flat out vec2 fragSDBounds;
+			flat out float fragRadius;
+			flat out float fragBorderThickness;
+			flat out float fragInset;
+			flat out float fragClip;
+			flat out float fragShape;
+			flat out vec4 fragGradUV;
+			flat out vec2 fragGradParams;
 
-		void main() {
-			vec2 halfSize = iPosSize.zw * 0.5;
-			vec2 center = iPosSize.xy + halfSize;
-			vec2 org = iPosSize.xy + iOriginRotZ.xy;
-			float useTex = iDest.z > 0.0 ? 1.0 : 0.0;
+			void main() {
+				vec2 halfSize = iPosSize.zw * 0.5;
+				vec2 center = iPosSize.xy + halfSize;
+				vec2 org = iPosSize.xy + iOriginRotZ.xy;
+				float useTex = iDest.z > 0.0 ? 1.0 : 0.0;
 
-			vec2 mn = useTex > 0.5 ? iDest.xy - center : -halfSize - 1.0;
-			vec2 mx = useTex > 0.5 ? mn + iDest.zw : halfSize + 1.0;
-			vec2 l = mix(mn, mx, corner);
+				vec2 mn = useTex > 0.5 ? iDest.xy - center : -halfSize - 1.0;
+				vec2 mx = useTex > 0.5 ? mn + iDest.zw : halfSize + 1.0;
+				vec2 l = mix(mn, mx, corner);
 
-			vec2 d = center + l - org;
-			float s = sin(iOriginRotZ.z);
-			float co = cos(iOriginRotZ.z);
-			vec2 p = org + vec2(d.x * co - d.y * s, d.x * s + d.y * co);
+				vec2 d = center + l - org;
+				float s = sin(iOriginRotZ.z);
+				float co = cos(iOriginRotZ.z);
+				vec2 p = org + vec2(d.x * co - d.y * s, d.x * s + d.y * co);
 
-			float z = iOriginRotZ.w;
-			float b = floor(z);
-			fragBorderThickness = b;
-			float roundness = clamp((z - b) / 0.99, 0.0, 1.0);
-			fragRadius = min(halfSize.x, halfSize.y) * roundness;
-			fragSDBounds = halfSize - vec2(fragRadius);
+				float z = iOriginRotZ.w;
+				float b = floor(z);
+				fragBorderThickness = b;
+				float roundness = clamp((z - b) / 0.99, 0.0, 1.0);
+				fragRadius = min(halfSize.x, halfSize.y) * roundness;
+				fragSDBounds = halfSize - vec2(fragRadius);
 
-			fragLocal = l;
-			fragUV = mix(iUV.xy, iUV.zw, corner);
-			fragUseTex = useTex;
-			fragColor = iColor;
-			fragBorderColor = iBorderColor;
-			fragInset = iInset;
-			fragWorld = p;
-			fragClip = iClip;
-			fragShape = iShape;
-			fragGradUV = iGradUV;
-			fragGradParams = iGradParams;
+				fragLocal = l;
+				fragUV = mix(iUV.xy, iUV.zw, corner);
+				fragUseTex = useTex;
+				fragColor = iColor;
+				fragBorderColor = iBorderColor;
+				fragInset = iInset;
+				fragWorld = p;
+				fragClip = iClip;
+				fragShape = iShape;
+				fragGradUV = iGradUV;
+				fragGradParams = iGradParams;
 
-			gl_Position = mvp * vec4(p, 0.0, 1.0);
-		}
-	)";
-
-	inline const char* RectangleRoundnessShaderFragmentBytes = R"(
-		#version 460 core
-
-		layout(location = 0) in vec2 fragLocal;
-		layout(location = 1) in vec2 fragUV;
-		layout(location = 2) in vec4 fragColor;
-		layout(location = 3) in vec2 fragWorld;
-		layout(location = 4) flat in vec4 fragBorderColor;
-		layout(location = 5) flat in float fragUseTex;
-		layout(location = 6) flat in vec2 fragSDBounds;
-		layout(location = 7) flat in float fragRadius;
-		layout(location = 8) flat in float fragBorderThickness;
-		layout(location = 9) flat in float fragInset;
-		layout(location = 10) flat in float fragClip;
-		layout(location = 11) flat in float fragShape;
-		layout(location = 12) flat in vec4 fragGradUV;
-		layout(location = 13) flat in vec2 fragGradParams;
-
-		layout(binding = 1) uniform sampler2D gradientTex;
-		
-
-		layout(binding = 0) uniform sampler2D texture0;
-
-		layout(std430, binding = 0) readonly buffer ClipBuffer {
-			vec4 clips[];
-		};
-
-		layout(location = 0) out vec4 finalColor;
-
-		float sdRoundBox(vec2 p, vec2 hb, float r) {
-			vec2 q = abs(p) - hb;
-			return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-		}
-
-		float clipSDF(vec2 p, vec4 a, vec4 b) {
-			vec2 q = p - a.xy;
-			q = vec2(b.x * q.x + b.y * q.y, -b.y * q.x + b.x * q.y);
-			vec2 d = abs(q) - a.zw + b.z;
-			return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - b.z;
-		}
-
-		float clipCoverage(vec2 p, float idxf) {
-			if (idxf < 0.0) return 1.0;
-			int idx = int(idxf + 0.5);
-			float d = -1e9;
-			for (int i = 0; i < 32 && idx >= 0; i++) {
-				vec4 a = clips[idx * 2];
-				vec4 b = clips[idx * 2 + 1];
-				d = max(d, clipSDF(p, a, b));
-				idx = int(b.w);
+				gl_Position = mvp * vec4(p, 0.0, 1.0);
 			}
-			return clamp(0.5 - d, 0.0, 1.0);
-		}
+		)";
 
-		void main() {
-			int shape = int(fragShape + 0.5);
+		inline const char* RectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
+			in vec2 fragLocal;
+			in vec2 fragUV;
+			in vec4 fragColor;
+			in vec2 fragWorld;
+			flat in vec4 fragBorderColor;
+			flat in float fragUseTex;
+			flat in vec2 fragSDBounds;
+			flat in float fragRadius;
+			flat in float fragBorderThickness;
+			flat in float fragInset;
+			flat in float fragClip;
+			flat in float fragShape;
+			flat in vec4 fragGradUV;
+			flat in vec2 fragGradParams;
 
-			if (shape == 0) { // default shape for rectangles
-				vec2 outerHalf = fragSDBounds + vec2(fragRadius);
-				float outerMin = min(outerHalf.x, outerHalf.y);
-				float roundness = outerMin > 0.0 ? fragRadius / outerMin : 0.0;
+			uniform sampler2D texture0;
+			uniform sampler2D gradientTex;
+			uniform sampler2D clipTex;
 
-				bool hasB = fragBorderThickness > 0.5;
-				float dOut = sdRoundBox(fragLocal, fragSDBounds, fragRadius);
+			layout(location = 0) out vec4 finalColor;
 
-				vec2 innerHalf = max(outerHalf - vec2(fragInset), vec2(0.0));
-				float innerR = min(innerHalf.x, innerHalf.y) * roundness;
-				float dIn = sdRoundBox(fragLocal, innerHalf - vec2(innerR), innerR);
-				float fillCov = 1.0 - smoothstep(-0.5, 0.5, dIn - (hasB ? 1.0 : 0.0));
+			vec4 fetchClip(int i) {
+				return texelFetch(clipTex, ivec2(i & 1023, i >> 10), 0);
+			}
 
-				float ringCov = 0.0;
-				float outerCov = 1.0;
-				if (hasB) {
-					ringCov = smoothstep(-0.5, 0.5, dOut + fragBorderThickness);
-					outerCov = 1.0 - smoothstep(-0.5, 0.5, dOut);
+			float sdRoundBox(vec2 p, vec2 hb, float r) {
+				vec2 q = abs(p) - hb;
+				return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+			}
+
+			float clipSDF(vec2 p, vec4 a, vec4 b) {
+				vec2 q = p - a.xy;
+				q = vec2(b.x * q.x + b.y * q.y, -b.y * q.x + b.x * q.y);
+				vec2 d = abs(q) - a.zw + b.z;
+				return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - b.z;
+			}
+
+			float clipCoverage(vec2 p, float idxf) {
+				if (idxf < 0.0) return 1.0;
+				int idx = int(idxf + 0.5);
+				float d = -1e9;
+				for (int i = 0; i < 32 && idx >= 0; i++) {
+					vec4 a = fetchClip(idx * 2);
+					vec4 b = fetchClip(idx * 2 + 1);
+					d = max(d, clipSDF(p, a, b));
+					idx = int(b.w);
 				}
+				return clamp(0.5 - d, 0.0, 1.0);
+			}
 
-				vec4 fc = fragColor;
-				if (fragUseTex > 0.5) fc *= texture(texture0, fragUV);
+			void main() {
+				int shape = int(fragShape + 0.5);
 
-				if (fragGradParams.y > 0.5) {
-					vec2 dir = vec2(cos(fragGradParams.x), sin(fragGradParams.x));
-					float extent = abs(dir.x) * outerHalf.x * 2.0 + abs(dir.y) * outerHalf.y * 2.0;
-					float t = clamp(dot(fragLocal, dir) / max(extent, 1e-5) + 0.5, 0.0, 1.0);
-					vec2 guv = vec2(mix(fragGradUV.x, fragGradUV.z, t), (fragGradUV.y + fragGradUV.w) * 0.5);
-					fc *= texture(gradientTex, guv);
+				if (shape == 0) { // default shape for rectangles
+					vec2 outerHalf = fragSDBounds + vec2(fragRadius);
+					float outerMin = min(outerHalf.x, outerHalf.y);
+					float roundness = outerMin > 0.0 ? fragRadius / outerMin : 0.0;
+
+					bool hasB = fragBorderThickness > 0.5;
+					float dOut = sdRoundBox(fragLocal, fragSDBounds, fragRadius);
+
+					vec2 innerHalf = max(outerHalf - vec2(fragInset), vec2(0.0));
+					float innerR = min(innerHalf.x, innerHalf.y) * roundness;
+					float dIn = sdRoundBox(fragLocal, innerHalf - vec2(innerR), innerR);
+					float fillCov = 1.0 - smoothstep(-0.5, 0.5, dIn - (hasB ? 1.0 : 0.0));
+
+					float ringCov = 0.0;
+					float outerCov = 1.0;
+					if (hasB) {
+						ringCov = smoothstep(-0.5, 0.5, dOut + fragBorderThickness);
+						outerCov = 1.0 - smoothstep(-0.5, 0.5, dOut);
+					}
+
+					vec4 fc = fragColor;
+					if (fragUseTex > 0.5) fc *= texture(texture0, fragUV);
+
+					if (fragGradParams.y > 0.5) {
+						vec2 dir = vec2(cos(fragGradParams.x), sin(fragGradParams.x));
+						float extent = abs(dir.x) * outerHalf.x * 2.0 + abs(dir.y) * outerHalf.y * 2.0;
+						float t = clamp(dot(fragLocal, dir) / max(extent, 1e-5) + 0.5, 0.0, 1.0);
+						vec2 guv = vec2(mix(fragGradUV.x, fragGradUV.z, t), (fragGradUV.y + fragGradUV.w) * 0.5);
+						fc *= texture(gradientTex, guv);
+					}
+
+					float fa = fc.a * fillCov;
+					float ba = fragBorderColor.a * ringCov;
+					float oa = ba + fa * (1.0 - ba);
+					if (oa <= 0.0) discard;
+					vec3 rgb = (fragBorderColor.rgb * ba + fc.rgb * fa * (1.0 - ba)) / oa;
+					oa *= outerCov;
+					oa *= clipCoverage(fragWorld, fragClip);
+					if (oa <= 0.0) discard;
+					finalColor = vec4(rgb, oa);
+				} // add here your shapes
+			}
+		)";
+	#else
+		inline const char* RectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
+			layout(location = 0) in vec2 corner;
+			layout(location = 1) in vec4 iGradUV;
+			layout(location = 2) in vec2 iGradParams;
+			layout(location = 6) in vec4 iPosSize;
+			layout(location = 7) in vec4 iOriginRotZ;
+			layout(location = 8) in vec4 iDest;
+			layout(location = 9) in vec4 iUV;
+			layout(location = 10) in vec4 iColor;
+			layout(location = 11) in vec4 iBorderColor;
+			layout(location = 12) in float iInset;
+			layout(location = 13) in float iClip;
+			layout(location = 14) in float iShape;
+
+			uniform mat4 mvp;
+
+			layout(location = 0) out vec2 fragLocal;
+			layout(location = 1) out vec2 fragUV;
+			layout(location = 2) out vec4 fragColor;
+			layout(location = 3) out vec2 fragWorld;
+			layout(location = 4) flat out vec4 fragBorderColor;
+			layout(location = 5) flat out float fragUseTex;
+			layout(location = 6) flat out vec2 fragSDBounds;
+			layout(location = 7) flat out float fragRadius;
+			layout(location = 8) flat out float fragBorderThickness;
+			layout(location = 9) flat out float fragInset;
+			layout(location = 10) flat out float fragClip;
+			layout(location = 11) flat out float fragShape;
+			layout(location = 12) flat out vec4 fragGradUV;
+			layout(location = 13) flat out vec2 fragGradParams;
+
+			void main() {
+				vec2 halfSize = iPosSize.zw * 0.5;
+				vec2 center = iPosSize.xy + halfSize;
+				vec2 org = iPosSize.xy + iOriginRotZ.xy;
+				float useTex = iDest.z > 0.0 ? 1.0 : 0.0;
+
+				vec2 mn = useTex > 0.5 ? iDest.xy - center : -halfSize - 1.0;
+				vec2 mx = useTex > 0.5 ? mn + iDest.zw : halfSize + 1.0;
+				vec2 l = mix(mn, mx, corner);
+
+				vec2 d = center + l - org;
+				float s = sin(iOriginRotZ.z);
+				float co = cos(iOriginRotZ.z);
+				vec2 p = org + vec2(d.x * co - d.y * s, d.x * s + d.y * co);
+
+				float z = iOriginRotZ.w;
+				float b = floor(z);
+				fragBorderThickness = b;
+				float roundness = clamp((z - b) / 0.99, 0.0, 1.0);
+				fragRadius = min(halfSize.x, halfSize.y) * roundness;
+				fragSDBounds = halfSize - vec2(fragRadius);
+
+				fragLocal = l;
+				fragUV = mix(iUV.xy, iUV.zw, corner);
+				fragUseTex = useTex;
+				fragColor = iColor;
+				fragBorderColor = iBorderColor;
+				fragInset = iInset;
+				fragWorld = p;
+				fragClip = iClip;
+				fragShape = iShape;
+				fragGradUV = iGradUV;
+				fragGradParams = iGradParams;
+
+				gl_Position = mvp * vec4(p, 0.0, 1.0);
+			}
+		)";
+
+		inline const char* RectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
+			layout(location = 0) in vec2 fragLocal;
+			layout(location = 1) in vec2 fragUV;
+			layout(location = 2) in vec4 fragColor;
+			layout(location = 3) in vec2 fragWorld;
+			layout(location = 4) flat in vec4 fragBorderColor;
+			layout(location = 5) flat in float fragUseTex;
+			layout(location = 6) flat in vec2 fragSDBounds;
+			layout(location = 7) flat in float fragRadius;
+			layout(location = 8) flat in float fragBorderThickness;
+			layout(location = 9) flat in float fragInset;
+			layout(location = 10) flat in float fragClip;
+			layout(location = 11) flat in float fragShape;
+			layout(location = 12) flat in vec4 fragGradUV;
+			layout(location = 13) flat in vec2 fragGradParams;
+
+			layout(binding = 1) uniform sampler2D gradientTex;
+			
+			layout(binding = 0) uniform sampler2D texture0;
+
+			layout(std430, binding = 0) readonly buffer ClipBuffer {
+				vec4 clips[];
+			};
+
+			layout(location = 0) out vec4 finalColor;
+
+			float sdRoundBox(vec2 p, vec2 hb, float r) {
+				vec2 q = abs(p) - hb;
+				return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+			}
+
+			float clipSDF(vec2 p, vec4 a, vec4 b) {
+				vec2 q = p - a.xy;
+				q = vec2(b.x * q.x + b.y * q.y, -b.y * q.x + b.x * q.y);
+				vec2 d = abs(q) - a.zw + b.z;
+				return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - b.z;
+			}
+
+			float clipCoverage(vec2 p, float idxf) {
+				if (idxf < 0.0) return 1.0;
+				int idx = int(idxf + 0.5);
+				float d = -1e9;
+				for (int i = 0; i < 32 && idx >= 0; i++) {
+					vec4 a = clips[idx * 2];
+					vec4 b = clips[idx * 2 + 1];
+					d = max(d, clipSDF(p, a, b));
+					idx = int(b.w);
 				}
+				return clamp(0.5 - d, 0.0, 1.0);
+			}
 
-				float fa = fc.a * fillCov;
-				float ba = fragBorderColor.a * ringCov;
-				float oa = ba + fa * (1.0 - ba);
-				if (oa <= 0.0) discard;
-				vec3 rgb = (fragBorderColor.rgb * ba + fc.rgb * fa * (1.0 - ba)) / oa;
-				oa *= outerCov;
-				oa *= clipCoverage(fragWorld, fragClip);
-				if (oa <= 0.0) discard;
-				finalColor = vec4(rgb, oa);
-			} // add here your shapes
-		}
-	)";
+			void main() {
+				int shape = int(fragShape + 0.5);
+
+				if (shape == 0) { // default shape for rectangles
+					vec2 outerHalf = fragSDBounds + vec2(fragRadius);
+					float outerMin = min(outerHalf.x, outerHalf.y);
+					float roundness = outerMin > 0.0 ? fragRadius / outerMin : 0.0;
+
+					bool hasB = fragBorderThickness > 0.5;
+					float dOut = sdRoundBox(fragLocal, fragSDBounds, fragRadius);
+
+					vec2 innerHalf = max(outerHalf - vec2(fragInset), vec2(0.0));
+					float innerR = min(innerHalf.x, innerHalf.y) * roundness;
+					float dIn = sdRoundBox(fragLocal, innerHalf - vec2(innerR), innerR);
+					float fillCov = 1.0 - smoothstep(-0.5, 0.5, dIn - (hasB ? 1.0 : 0.0));
+
+					float ringCov = 0.0;
+					float outerCov = 1.0;
+					if (hasB) {
+						ringCov = smoothstep(-0.5, 0.5, dOut + fragBorderThickness);
+						outerCov = 1.0 - smoothstep(-0.5, 0.5, dOut);
+					}
+
+					vec4 fc = fragColor;
+					if (fragUseTex > 0.5) fc *= texture(texture0, fragUV);
+
+					if (fragGradParams.y > 0.5) {
+						vec2 dir = vec2(cos(fragGradParams.x), sin(fragGradParams.x));
+						float extent = abs(dir.x) * outerHalf.x * 2.0 + abs(dir.y) * outerHalf.y * 2.0;
+						float t = clamp(dot(fragLocal, dir) / max(extent, 1e-5) + 0.5, 0.0, 1.0);
+						vec2 guv = vec2(mix(fragGradUV.x, fragGradUV.z, t), (fragGradUV.y + fragGradUV.w) * 0.5);
+						fc *= texture(gradientTex, guv);
+					}
+
+					float fa = fc.a * fillCov;
+					float ba = fragBorderColor.a * ringCov;
+					float oa = ba + fa * (1.0 - ba);
+					if (oa <= 0.0) discard;
+					vec3 rgb = (fragBorderColor.rgb * ba + fc.rgb * fa * (1.0 - ba)) / oa;
+					oa *= outerCov;
+					oa *= clipCoverage(fragWorld, fragClip);
+					if (oa <= 0.0) discard;
+					finalColor = vec4(rgb, oa);
+				} // add here your shapes
+			}
+		)";
+	#endif
 
 	inline int RectangleRoundnessShader = -1;
 	inline int CurrentCustomShader = -1;
@@ -774,11 +948,6 @@ namespace SIMPLEUI_GRAPHICS_WRAPS {
 
 		DrawRoundRectBatch(rec);
 	}
-
-	inline void SetShaderValue(Shader shader, int a, const void* ptr, SIMPLEUI_CORE::UniformType type) {
-		FlushRectanglesBatch();
-		SIMPLEUI_CORE::SetShaderValue(shader, a, ptr, type);
-	}
 }
 
 struct TexturedTextLabelData {
@@ -857,15 +1026,25 @@ public:
 		}
 	}
 
-void copyFrom(const AtlasTexture& t, const Texture& src) {
-		if (t.currentAtlas != this or !t.id or !src.id) return;
-		glCopyImageSubData(
-			src.id, GL_TEXTURE_2D, 0, 0, 0, 0,
-			tex.texture.id, GL_TEXTURE_2D, 0,
-			static_cast<GLint>(t.position.x), static_cast<GLint>(t.position.y), 0,
-			static_cast<GLsizei>(t.size.x), static_cast<GLsizei>(t.size.y), 1
-		);
-		pleaseGenerateMipmaps = true;
+	void copyFrom(const AtlasTexture& t, const Texture& src) {
+		#ifndef GLES30
+			if (t.currentAtlas != this or !t.id or !src.id) return;
+			glCopyImageSubData(
+				src.id, GL_TEXTURE_2D, 0, 0, 0, 0,
+				tex.texture.id, GL_TEXTURE_2D, 0,
+				static_cast<GLint>(t.position.x), static_cast<GLint>(t.position.y), 0,
+				static_cast<GLsizei>(t.size.x), static_cast<GLsizei>(t.size.y), 1
+			);
+			pleaseGenerateMipmaps = true;
+		#else
+			if (t.currentAtlas != this or !t.id or !src.id) return;
+			SIMPLEUI_CORE::CopyTextureRegion(
+				src.id, tex.texture.id,
+				static_cast<int>(t.position.x), static_cast<int>(t.position.y),
+				static_cast<int>(t.size.x), static_cast<int>(t.size.y)
+			);
+			pleaseGenerateMipmaps = true;
+		#endif
 	}
 
 	void update(AtlasTexture& t, const Image& img) {
@@ -996,6 +1175,8 @@ inline void EndAtlasDraw(const AtlasTexture& t) {
 	}
 }
 
+inline void DrawFrame(Instance*);
+
 namespace FT_TextManagement {
 	struct Glyph {
 		Rectangle src{};
@@ -1060,10 +1241,12 @@ namespace FT_TextManagement {
 	};
 
 	class FT_Font {
+		friend inline void ::DrawFrame(Instance*);
 		FT_Library lib_ = nullptr;
 		hb_buffer_t* buf_ = nullptr;
 		std::vector<hb_font_t*> hb_;
 		std::vector<FT_Face> faces_{};
+		std::vector<std::vector<unsigned char>> fontData_{};
 		std::vector<int> activeSizes_{};
 		std::vector<float> activeScales_{};
 		std::vector<unsigned char> scratchRgba_{};
@@ -1196,20 +1379,21 @@ namespace FT_TextManagement {
 
 			buf_ = hb_buffer_create();
 			layouts.reserve(4096);
-			for (const std::string& p : paths) AddFace(p.c_str());
+			for (const std::string& p : paths) AddFace(p);
 		}
 
 		FT_Font(FT_Font&& o) noexcept : lib_(o.lib_), buf_(o.buf_), hb_(std::move(o.hb_)), faces_(std::move(o.faces_)),
-				activeSizes_(std::move(o.activeSizes_)), activeScales_(std::move(o.activeScales_)),
-				scratchRgba_(std::move(o.scratchRgba_)),
-				baseSize_(o.baseSize_),
-				glyphs_(std::move(o.glyphs_)),
-				baseline_(o.baseline_), lineH_(o.lineH_), metricsReady_(o.metricsReady_),
-				layouts(std::move(o.layouts)), shScratch(std::move(o.shScratch)) {
-			o.lib_ = nullptr;
-			o.buf_ = nullptr;
-			o.faces_.clear();
-			o.hb_.clear();
+			fontData_(std::move(o.fontData_)),
+			activeSizes_(std::move(o.activeSizes_)), activeScales_(std::move(o.activeScales_)),
+			scratchRgba_(std::move(o.scratchRgba_)),
+			baseSize_(o.baseSize_),
+			glyphs_(std::move(o.glyphs_)),
+			baseline_(o.baseline_), lineH_(o.lineH_), metricsReady_(o.metricsReady_),
+			layouts(std::move(o.layouts)), shScratch(std::move(o.shScratch)) {
+				o.lib_ = nullptr;
+				o.buf_ = nullptr;
+				o.faces_.clear();
+				o.hb_.clear();
 		}
 
 		~FT_Font() {
@@ -1222,9 +1406,12 @@ namespace FT_TextManagement {
 		FT_Font(const FT_Font&) = delete;
 		FT_Font& operator=(const FT_Font&) = delete;
 
-		bool AddFace(const char* path) {
+		bool AddFace(const std::string& path) {
+			std::vector<unsigned char> data;
+			if (!SIMPLEUI_CORE::ReadAsset(path, data)) return false;
 			FT_Face face;
-			if (FT_New_Face(lib_, path, 0, &face)) return false;
+			if (FT_New_Memory_Face(lib_, data.data(), (FT_Long)data.size(), 0, &face)) return false;
+			fontData_.push_back(std::move(data));
 			faces_.push_back(face);
 			activeSizes_.push_back(-1);
 			activeScales_.push_back(1.0f);
@@ -1494,7 +1681,7 @@ inline AtlasTexture LoadTextureOnAtlas(const Image& image, int sizeOfAtlas = DEF
 		if (t.id) return t;
 	}
 
-	for (int size = sizeOfAtlas; size <= 16384; size *= 2) {
+	for (int size = sizeOfAtlas; size <= MAX_TEXTURE_LIMIT; size *= 2) {
 		Atlas* atlas = new Atlas(size);
 		AtlasTexture t = atlas->add(image);
 		if (t.id) return t;
@@ -1630,6 +1817,7 @@ class GradientData {
 		const std::vector<std::pair<float, Color>>&, 
 		const std::vector<std::pair<float, float>>&
 	);
+	friend inline void DrawFrame(Instance*);
 	friend inline void ChangeGradientColors(int, const std::vector<std::pair<float, Color>>&);
 	friend inline void ChangeGradientTransparencies(int, const std::vector<std::pair<float, float>>&);
 	friend inline void DestroyGradient(int);
@@ -3274,8 +3462,13 @@ namespace RectGPU {
 	inline GLuint cornersVbo = 0;
 	inline GLuint vbo = 0;
 	inline GLuint ebo = 0;
-	inline GLuint clipSsbo = 0;
-	inline size_t clipSsboCapacity = 0;
+	#ifndef GLES30
+		inline GLuint clipSsbo = 0;
+		inline size_t clipSsboCapacity = 0;
+	#else
+		inline GLuint clipTex = 0;
+		inline int clipTexHeight = 0;
+	#endif
 	inline int vboCursor = 0;
 	inline std::vector<RectInstance> insts;
 	inline GLuint gradientAtlasId = 0;
@@ -3284,57 +3477,132 @@ namespace RectGPU {
 		float corners[8] = { 0, 0, 0, 1, 1, 1, 1, 0 };
 		unsigned short idx[6] = { 0, 1, 3, 1, 2, 3 };
 
-		glCreateVertexArrays(1, &vao);
+		#ifndef GLES30
+			glCreateVertexArrays(1, &vao);
 
-		glCreateBuffers(1, &cornersVbo);
-		glNamedBufferStorage(cornersVbo, sizeof(corners), corners, 0);
+			glCreateBuffers(1, &cornersVbo);
+			glNamedBufferStorage(cornersVbo, sizeof(corners), corners, 0);
 
-		glCreateBuffers(1, &ebo);
-		glNamedBufferStorage(ebo, sizeof(idx), idx, 0);
+			glCreateBuffers(1, &ebo);
+			glNamedBufferStorage(ebo, sizeof(idx), idx, 0);
 
-		glCreateBuffers(1, &vbo);
-		glNamedBufferStorage(vbo, (GLsizeiptr)RingCapacity * sizeof(RectInstance), nullptr, GL_DYNAMIC_STORAGE_BIT);
+			glCreateBuffers(1, &vbo);
+			glNamedBufferStorage(vbo, (GLsizeiptr)RingCapacity * sizeof(RectInstance), nullptr, GL_DYNAMIC_STORAGE_BIT);
 
-		glCreateBuffers(1, &clipSsbo);
+			glCreateBuffers(1, &clipSsbo);
 
-		glVertexArrayVertexBuffer(vao, 0, cornersVbo, 0, 2 * sizeof(float));
-		glVertexArrayVertexBuffer(vao, 1, vbo, 0, sizeof(RectInstance));
-		glVertexArrayElementBuffer(vao, ebo);
+			glVertexArrayVertexBuffer(vao, 0, cornersVbo, 0, 2 * sizeof(float));
+			glVertexArrayVertexBuffer(vao, 1, vbo, 0, sizeof(RectInstance));
+			glVertexArrayElementBuffer(vao, ebo);
 
-		glEnableVertexArrayAttrib(vao, 0);
-		glVertexArrayAttribFormat(vao, 0, 2, GL_FLOAT, GL_FALSE, 0);
-		glVertexArrayAttribBinding(vao, 0, 0);
+			glEnableVertexArrayAttrib(vao, 0);
+			glVertexArrayAttribFormat(vao, 0, 2, GL_FLOAT, GL_FALSE, 0);
+			glVertexArrayAttribBinding(vao, 0, 0);
 
-		struct Attr { GLuint loc; GLint size; GLenum type; GLboolean norm; GLuint offset; };
-		const Attr attrs[] = {
-			{ 6, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, x) },
-			{ 7, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, ox) },
-			{ 8, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, dx) },
-			{ 9, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, u0) },
-			{ 10, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLuint)offsetof(RectInstance, r) },
-			{ 11, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLuint)offsetof(RectInstance, br) },
-			{ 12, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, inset) },
-			{ 13, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, clip) },
-			{ 14, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, shape) },
-			{ 1, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, gu0) },
-			{ 2, 2, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, gradRot) },
-		};
-		for (const Attr& a : attrs) {
-			glEnableVertexArrayAttrib(vao, a.loc);
-			glVertexArrayAttribFormat(vao, a.loc, a.size, a.type, a.norm, a.offset);
-			glVertexArrayAttribBinding(vao, a.loc, 1);
-		}
-		glVertexArrayBindingDivisor(vao, 1, 1);
+			struct Attr { GLuint loc; GLint size; GLenum type; GLboolean norm; GLuint offset; };
+			const Attr attrs[] = {
+				{ 6, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, x) },
+				{ 7, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, ox) },
+				{ 8, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, dx) },
+				{ 9, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, u0) },
+				{ 10, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLuint)offsetof(RectInstance, r) },
+				{ 11, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLuint)offsetof(RectInstance, br) },
+				{ 12, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, inset) },
+				{ 13, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, clip) },
+				{ 14, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, shape) },
+				{ 1, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, gu0) },
+				{ 2, 2, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, gradRot) },
+			};
+			for (const Attr& a : attrs) {
+				glEnableVertexArrayAttrib(vao, a.loc);
+				glVertexArrayAttribFormat(vao, a.loc, a.size, a.type, a.norm, a.offset);
+				glVertexArrayAttribBinding(vao, a.loc, 1);
+			}
+			glVertexArrayBindingDivisor(vao, 1, 1);
+		#else
+			glGenVertexArrays(1, &vao);
+			glBindVertexArray(vao);
+
+			glGenBuffers(1, &cornersVbo);
+			glBindBuffer(GL_ARRAY_BUFFER, cornersVbo);
+			glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+			glEnableVertexAttribArray(0);
+			glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (const void*)0);
+
+			glGenBuffers(1, &ebo);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx), idx, GL_STATIC_DRAW);
+
+			glGenBuffers(1, &vbo);
+			glBindBuffer(GL_ARRAY_BUFFER, vbo);
+			glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)RingCapacity * sizeof(RectInstance), nullptr, GL_DYNAMIC_DRAW);
+
+			struct Attr { GLuint loc; GLint size; GLenum type; GLboolean norm; GLuint offset; };
+			const Attr attrs[] = {
+				{ 6, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, x) },
+				{ 7, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, ox) },
+				{ 8, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, dx) },
+				{ 9, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, u0) },
+				{ 10, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLuint)offsetof(RectInstance, r) },
+				{ 11, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLuint)offsetof(RectInstance, br) },
+				{ 12, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, inset) },
+				{ 13, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, clip) },
+				{ 14, 1, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, shape) },
+				{ 1, 4, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, gu0) },
+				{ 2, 2, GL_FLOAT, GL_FALSE, (GLuint)offsetof(RectInstance, gradRot) },
+			};
+			for (const Attr& a : attrs) {
+				glEnableVertexAttribArray(a.loc);
+				glVertexAttribPointer(a.loc, a.size, a.type, a.norm, sizeof(RectInstance), (const void*)(uintptr_t)a.offset);
+				glVertexAttribDivisor(a.loc, 1);
+			}
+
+			glBindVertexArray(0);
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+			glGenTextures(1, &clipTex);
+			glBindTexture(GL_TEXTURE_2D, clipTex);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glBindTexture(GL_TEXTURE_2D, 0);
+		#endif
 	}
 
 	inline void UploadClips(const void* data, size_t bytes) {
 		if (bytes == 0) return;
-		if (bytes > clipSsboCapacity) {
-			clipSsboCapacity = std::max(bytes, clipSsboCapacity * 2);
-			glNamedBufferData(clipSsbo, (GLsizeiptr)clipSsboCapacity, nullptr, GL_DYNAMIC_DRAW);
-		}
-		glNamedBufferSubData(clipSsbo, 0, (GLsizeiptr)bytes, data);
-		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, clipSsbo);
+		#ifndef GLES30
+			if (bytes > clipSsboCapacity) {
+				clipSsboCapacity = std::max(bytes, clipSsboCapacity * 2);
+				glNamedBufferData(clipSsbo, (GLsizeiptr)clipSsboCapacity, nullptr, GL_DYNAMIC_DRAW);
+			}
+			glNamedBufferSubData(clipSsbo, 0, (GLsizeiptr)bytes, data);
+			glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, clipSsbo);
+		#else
+			int vec4Count = (int)(bytes / (4 * sizeof(float)));
+			int rows = (vec4Count + 1023) / 1024;
+
+			glActiveTexture(GL_TEXTURE2);
+			glBindTexture(GL_TEXTURE_2D, clipTex);
+
+			if (rows > clipTexHeight) {
+				clipTexHeight = std::max(rows, clipTexHeight * 2);
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 1024, clipTexHeight, 0, GL_RGBA, GL_FLOAT, nullptr);
+			}
+
+			int fullRows = vec4Count / 1024;
+			int rem = vec4Count & 1023;
+			const float* ptr = (const float*)data;
+
+			if (fullRows > 0) {
+				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, fullRows, GL_RGBA, GL_FLOAT, ptr);
+			}
+			if (rem > 0) {
+				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, fullRows, rem, 1, GL_RGBA, GL_FLOAT, ptr + fullRows * 1024 * 4);
+			}
+		#endif
 	}
 
 	inline SIMPLEUI_CORE::Matrix Mul(const SIMPLEUI_CORE::Matrix& l, const SIMPLEUI_CORE::Matrix& r) {
@@ -3373,6 +3641,22 @@ namespace RectGPU {
 			gradRotation * DEG2RAD,
 			grad.use > 0.5f ? 1.0f : 0.0f
 		);
+	}
+
+	inline void Invalidate() {
+		vao = 0;
+		cornersVbo = 0;
+		vbo = 0;
+		ebo = 0;
+		vboCursor = 0;
+		gradientAtlasId = 0;
+		#ifndef GLES30
+			clipSsbo = 0;
+			clipSsboCapacity = 0;
+		#else
+			clipTex = 0;
+			clipTexHeight = 0;
+		#endif
 	}
 }
 
@@ -3451,6 +3735,15 @@ inline void FlushRectanglesBatch() {
 	auto& v = RectGPU::insts;
 	if (v.empty()) return;
 
+	#ifdef SIMPLEUI_MOBILE
+		if (SIMPLEUI_CORE::g.inBackground) {
+			v.clear();
+			return;
+		}
+
+		if (!RectGPU::vao) RectGPU::Init();
+	#endif
+
 	static Shader shader = GetShader(SIMPLEUI_CONTEXT::RectangleRoundnessShader);
 	static int mvpLoc = -1, diffuseLoc = -1;
 	static bool locsReady = false;
@@ -3459,29 +3752,40 @@ inline void FlushRectanglesBatch() {
 		shader = GetShader(SIMPLEUI_CONTEXT::RectangleRoundnessShader);
 		locsReady = false;
 	}
-	if (!locsReady) {
-		mvpLoc = glGetUniformLocation(shader.id, "mvp");
-		diffuseLoc = glGetUniformLocation(shader.id, "colDiffuse");
-		locsReady = true;
-	}
-	SIMPLEUI_CONTEXT::UpdateStaticShader = false;
 
 	if (!RectGPU::vao) RectGPU::Init();
 
 	glUseProgram(shader.id);
+
+	if (!locsReady) {
+		mvpLoc = glGetUniformLocation(shader.id, "mvp");
+		diffuseLoc = glGetUniformLocation(shader.id, "colDiffuse");
+#ifdef GLES30
+		int tex0Loc = glGetUniformLocation(shader.id, "texture0");
+		int gradLoc = glGetUniformLocation(shader.id, "gradientTex");
+		int clipLoc = glGetUniformLocation(shader.id, "clipTex");
+		if (tex0Loc >= 0) glUniform1i(tex0Loc, 0);
+		if (gradLoc >= 0) glUniform1i(gradLoc, 1);
+		if (clipLoc >= 0) glUniform1i(clipLoc, 2);
+#endif
+		locsReady = true;
+	}
+	SIMPLEUI_CONTEXT::UpdateStaticShader = false;
 
 	if (!SIMPLEUI_CONTEXT::clips.empty()) {
 		size_t bytes = SIMPLEUI_CONTEXT::clips.size() * sizeof(SIMPLEUI_CONTEXT::clips[0]);
 		RectGPU::UploadClips(SIMPLEUI_CONTEXT::clips.data(), bytes);
 	}
 
-	glProgramUniformMatrix4fv(shader.id, mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::g.mvp);
+	GLuint texId = SIMPLEUI_CONTEXT::CurrentBatchTexture ? SIMPLEUI_CONTEXT::CurrentBatchTexture : SIMPLEUI_CORE::g.white.id;
+	GLuint gradId = RectGPU::gradientAtlasId ? RectGPU::gradientAtlasId : SIMPLEUI_CORE::g.white.id;
 
+#ifndef GLES30
+	glProgramUniformMatrix4fv(shader.id, mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::g.mvp);
 	if (diffuseLoc >= 0) glProgramUniform4f(shader.id, diffuseLoc, 1.0f, 1.0f, 1.0f, 1.0f);
 
-	GLuint texId = SIMPLEUI_CONTEXT::CurrentBatchTexture ? SIMPLEUI_CONTEXT::CurrentBatchTexture : SIMPLEUI_CORE::g.white.id;
 	glBindTextureUnit(0, texId);
-	glBindTextureUnit(1, RectGPU::gradientAtlasId ? RectGPU::gradientAtlasId : SIMPLEUI_CORE::g.white.id);
+	glBindTextureUnit(1, gradId);
 
 	glBindVertexArray(RectGPU::vao);
 
@@ -3498,6 +3802,35 @@ inline void FlushRectanglesBatch() {
 	}
 
 	glBindVertexArray(0);
+#else
+	glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::g.mvp);
+	if (diffuseLoc >= 0) glUniform4f(diffuseLoc, 1.0f, 1.0f, 1.0f, 1.0f);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, texId);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, gradId);
+	glActiveTexture(GL_TEXTURE2);
+	glBindTexture(GL_TEXTURE_2D, RectGPU::clipTex);
+
+	glBindVertexArray(RectGPU::vao);
+	glBindBuffer(GL_ARRAY_BUFFER, RectGPU::vbo);
+
+	size_t done = 0;
+	while (done < v.size()) {
+		int n = (int)std::min<size_t>(RectGPU::MaxQuads, v.size() - done);
+
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)RectGPU::MaxQuads * sizeof(RectInstance), nullptr, GL_DYNAMIC_DRAW);
+		glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)n * sizeof(RectInstance), v.data() + done);
+		glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr, n);
+
+		done += n;
+	}
+
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindVertexArray(0);
+	glActiveTexture(GL_TEXTURE0);
+#endif
 
 	v.clear();
 	SIMPLEUI_CONTEXT::CurrentBatchTexture = 0;
@@ -3506,6 +3839,7 @@ inline void FlushRectanglesBatch() {
 }
 
 class Object2D : public Instance {
+	friend inline void DrawFrame(Instance*);
 	constexpr static const char* DefaultName = "Object2D";
 	constexpr static InstanceType DefaultClass = OBJECT2D;
 
@@ -3516,6 +3850,7 @@ class Object2D : public Instance {
 	bool lastActive = false;
 	int lastZIndex = 0;
 protected:
+	bool GPUdeadTexturedObjects = false;
 	bool lastVisible = false;
 	float lastRotation = 0;
 	size_t lastFrameUpdatedRealProps = 0;
@@ -4969,6 +5304,13 @@ public:
 				rebuildVisible = true;
 			}
 
+			#ifdef SIMPLEUI_MOBILE
+				if (GPUdeadTexturedObjects) {
+					cachedText.id = 0;
+					GPUdeadTexturedObjects = false;
+				}
+			#endif
+
 			if (Textured) {
 				if (allocFailed and rasterTarget() != rasterFont) allocFailed = false;
 
@@ -4977,7 +5319,7 @@ public:
 				if (!needRaster and !hasTexture and !allocFailed and Text.size() and rasterTarget() > 0.0f) needRaster = true;
 				if (!needRaster and hasTexture and rasterFont > 0.0f and (currentScale > TextTextureUpdateAspect or currentScale < 0.5f) and rasterTarget() != rasterFont) needRaster = true;
 
-				if (needRaster and !queued) {
+				if ((needRaster and !queued)) {
 					if (rebuildVisible) rebuildVisibleText();
 					queued = true;
 					SIMPLEUI_CONTEXT::TextLabelsToUpdateTexture.push_back(this);
@@ -5410,7 +5752,7 @@ public:
 	float VPSliderTransparency = 0.5;
 	float VPSliderRoundness = 1;
 	unsigned int VPSliderSize = 5;
-	char VPDirection = 'B'; // Allows to scroll camera viewport by 'Y': Y asix, 'X': X asix and 'B': both axis
+	char VPDirection = 'B'; // Allows to scroll camera viewport by 'Y': Y axis, 'X': X axis and 'B': both axis
 	bool VPScrollEnabled = true;
 	bool VPAnimated = false;
 
@@ -5501,6 +5843,13 @@ public:
 			Origin.x * RealSize.x + OriginOffset.x,
 			Origin.y * RealSize.y + OriginOffset.y
 		};
+
+		#ifdef SIMPLEUI_MOBILE
+			if (GPUdeadTexturedObjects) {
+				cachedText.id = 0;
+				GPUdeadTexturedObjects = false;
+			}
+		#endif
 
 		if (Textured) {
 			if (cachedText.id != 0 and !(Text.empty() and SIMPLEUI_CONTEXT::FocusedTextBox == this)) {
@@ -6405,7 +6754,15 @@ public:
 			return;
 		}
 
-		if (UseAtlas != lastA) {
+		#ifdef SIMPLEUI_MOBILE
+			if (GPUdeadTexturedObjects) {
+				tex.id = 0;
+				notAtlasTexture.id = 0;
+				GPUdeadTexturedObjects = false;
+			}
+		#endif
+
+		if (UseAtlas != lastA or !notAtlasTexture.id or !notAtlasTexture.id) {
 			updImg();
 			lastA = UseAtlas;
 		}
@@ -6554,6 +6911,18 @@ public:
 		if (Visible) {
 			Object2D::Draw();
 
+			#ifdef SIMPLEUI_MOBILE
+				if (GPUdeadTexturedObjects) {
+					texture.id = 0;
+
+					if (img.data) {
+						UpdateData(img.data, img.width, img.height);
+					}
+
+					GPUdeadTexturedObjects = false;
+				}
+			#endif
+
 			if (imageLoadedWhileNotReady) {
 				imageLoadedWhileNotReady = false;
 
@@ -6611,6 +6980,12 @@ public:
 	void UpdateData(std::vector<char>& data, int w, int h) {
 		SetSize(w, h);
 		SIMPLEUI_CORE::UpdateTexture(texture, data.data());
+		owner = true;
+	}
+
+	void UpdateData(const void* rgba, int w, int h) {
+		SetSize(w, h);
+		SIMPLEUI_CORE::UpdateTexture(texture, rgba);
 		owner = true;
 	}
 
@@ -6983,19 +7358,84 @@ inline void Object2D::EventHandler() {
 }
 
 inline void DrawFrame(Instance* StartInstance) {
-	SIMPLEUI_CONTEXT::sceneDirty = false;
+    SIMPLEUI_CONTEXT::sceneDirty = false;
 
-	if (SIMPLEUI_CORE::g.ownsWindow) {
-		SIMPLEUI_CORE::BeginDrawing();
-		SIMPLEUI_CORE::ClearBackground(SIMPLEUI_CONTEXT::WindowColor);
-	}
+    std::function<void(Instance*)> GPUdeadRec = [&GPUdeadRec](Instance* parent){
+        if (Is2DInheritor(parent)) {
+            static_cast<Object2D*>(parent)->GPUdeadTexturedObjects = true;
+        }
+        for (Instance* child : parent->Children) {
+            GPUdeadRec(child);
+        }
+    };
 
-	StartInstance->Update(SIMPLEUI_CONTEXT::windowSizeChanged);
-	FlushRectanglesBatch();
+    #ifdef SIMPLEUI_MOBILE
+        if (SIMPLEUI_CORE::g.inBackground) {
+            if (SIMPLEUI_CORE::g.ownsWindow) SIMPLEUI_CORE::EndDrawing();
+            return;
+        }
 
-	if (SIMPLEUI_CORE::g.ownsWindow) {
-		SIMPLEUI_CORE::EndDrawing();
-	}
+        if (SIMPLEUI_CORE::g.needsGpuReload and SDL_GL_GetCurrentContext()) {
+            SIMPLEUI_CORE::g.needsGpuReload = false;
+
+            SIMPLEUI_CONTEXT::RectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_CONTEXT::RectangleRoundnessShaderVertexBytes, SIMPLEUI_CONTEXT::RectangleRoundnessShaderFragmentBytes);
+            SIMPLEUI_CONTEXT::CurrentCustomShader = -1;
+
+            while (!SIMPLEUI_CONTEXT::AtlasArray.empty()) {
+                delete SIMPLEUI_CONTEXT::AtlasArray[0];
+            }
+
+           	RectGPU::Invalidate();
+			SIMPLEUI_CONTEXT::UpdateStaticShader = true;
+
+            SIMPLEUI_CONTEXT::AtlasScratch.id = 0;
+            SIMPLEUI_CONTEXT::AtlasScratch.texture.id = 0;
+            SIMPLEUI_CONTEXT::AtlasScratch.texture.width = 0;
+            SIMPLEUI_CONTEXT::AtlasScratch.texture.height = 0;
+
+            for (auto& [id, grad] : SIMPLEUI_CONTEXT::Gradients) {
+                grad->tex.id = 0;
+                grad->tex.size.x = 0;
+                grad->tex.size.y = 0;
+                grad->needUpdate = true;
+            }
+
+            for (FT_TextManagement::FT_Font& font : FT_TextManagement::Fonts) {
+                font.glyphs_.clear();
+                font.lineCache.clear();
+                font.bigLayouts.clear();
+                font.layouts.clear();
+            }
+
+			FT_TextManagement::GlyphAtlas = nullptr;
+
+            for (auto& [str, pair] : SIMPLEUI_CONTEXT::loadedImages) {
+                pair.second = LoadTextureOnAtlas(pair.first);
+            }
+
+            GPUdeadRec(StartInstance);
+        }
+    #endif
+
+    if (SIMPLEUI_CORE::g.ownsWindow) {
+        SIMPLEUI_CORE::BeginDrawing();
+
+        #ifdef SIMPLEUI_MOBILE
+            if (SIMPLEUI_CORE::g.needsGpuReload) {
+                SIMPLEUI_CORE::EndDrawing();
+                return;
+            }
+        #endif
+
+        SIMPLEUI_CORE::ClearBackground(SIMPLEUI_CONTEXT::WindowColor);
+    }
+
+    StartInstance->Update(SIMPLEUI_CONTEXT::windowSizeChanged);
+    FlushRectanglesBatch();
+
+    if (SIMPLEUI_CORE::g.ownsWindow) {
+        SIMPLEUI_CORE::EndDrawing();
+    }
 }
 
 #ifndef EXCLUDE_SIMPLEUI_EXTENSION
@@ -7781,14 +8221,6 @@ inline void UpdateHigher(Instance* StartInstance) {
 	SIMPLEUI_CONTEXT::higherObject = best;
 }
 
-inline std::string SUI_ResolveAsset(const std::string& rel) {
-	std::filesystem::path p(rel);
-	if (p.is_absolute()) return rel;
-	std::filesystem::path beside = std::filesystem::path(SDL_GetBasePath()) / p;
-	if (std::filesystem::exists(beside)) return beside.string();
-	return rel;
-}
-
 struct WindowData {
 	int width = 1280;
 	int height = 720;
@@ -7847,8 +8279,8 @@ inline bool SUI_InitNewWindow(Instance* StartInstance = nullptr, WindowData wind
 }
 
 inline void SUI_LoadPendings() {
-	CreateFont(SIMPLEUI_CONTEXT::BASIC_FONT_NAME, SUI_ResolveAsset("Fonts/InterRegular.ttf"), 60); // Basic Font 1
-	CreateFont(SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME, SUI_ResolveAsset("Fonts/RobotoMono.ttf"), 35); // Basic Font 2
+	CreateFont(SIMPLEUI_CONTEXT::BASIC_FONT_NAME, "Fonts/InterRegular.ttf", 60); // Basic Font 1
+	CreateFont(SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME, "Fonts/RobotoMono.ttf", 35); // Basic Font 2
 
 	if (FT_TextManagement::FontsIndexes.find(SIMPLEUI_CONTEXT::BASIC_FONT_NAME) == FT_TextManagement::FontsIndexes.end()) {
 		SIMPLEUI_THROW("default font not found, expected Fonts/InterRegular.ttf beside the executable");
@@ -8011,7 +8443,7 @@ inline void SUI_CleanUp() {
 
 	FT_TextManagement::Fonts.clear();
 
-	UnloadShader(SIMPLEUI_CONTEXT::RectangleRoundnessShader);
+	if (glIsProgram(SIMPLEUI_CONTEXT::RectangleRoundnessShader)) UnloadShader(SIMPLEUI_CONTEXT::RectangleRoundnessShader);
 
 	SIMPLEUI_CONTEXT::deletedObjectsByID.clear();
 	SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
@@ -8034,6 +8466,13 @@ inline void SUI_CleanUp() {
 	SIMPLEUI_DEBUG::debugMenu = nullptr;
 	SIMPLEUI_DEBUG::treeFrame = nullptr;
 	SIMPLEUI_DEBUG::currentInstance = nullptr;
+
+	#ifdef GLES30
+		if (RectGPU::clipTex) {
+			if (glIsTexture(RectGPU::clipTex)) glDeleteTextures(1, &RectGPU::clipTex);
+   			RectGPU::clipTex = 0;
+		}
+	#endif
 }
 
 inline void StartNewWindow(Instance* StartInstance = nullptr, WindowData windowData = {1280, 720, 0}, const char* name = "simpleUI window", const char* iconName = "", unsigned int flags = FLAG_WINDOW_RESIZABLE) {
@@ -8086,8 +8525,8 @@ inline bool SUI_InitEmbedded(SDL_Window* hostWindow = nullptr, int width = 0, in
 
 	if (!glCreateProgram) {
 		GLADloadfunc loader = glLoader ? glLoader : (GLADloadfunc)SDL_GL_GetProcAddress;
-		if (!gladLoadGL(loader)) {
-			std::fprintf(stderr, "gladLoadGL failed\n");
+		if (!SUI_GLAD_LOAD(loader)) {
+			std::fprintf(stderr, "SUI_GLAD_LOAD failed\n");
 			return false;
 		}
 	}

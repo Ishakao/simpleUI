@@ -1,6 +1,25 @@
 #pragma once
-#include <glad/gl.h>
 #include <SDL3/SDL.h>
+
+#if defined(SDL_PLATFORM_ANDROID) or defined(SDL_PLATFORM_IOS)
+	#ifndef SIMPLEUI_MOBILE
+		#define SIMPLEUI_MOBILE 1
+    #endif
+#include <SDL3/SDL_main.h>
+#endif
+
+#if defined(SIMPLEUI_MOBILE) and !defined(GLES30)
+	#define GLES30 1
+#endif
+
+#ifdef GLES30
+	#include <glad/gles2.h>
+	#define SUI_GLAD_LOAD(f) gladLoadGLES2(f)
+#else
+	#include <glad/gl.h>
+	#define SUI_GLAD_LOAD(f) gladLoadGL(f)
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -13,6 +32,16 @@
 #include <functional>
 #include <string>
 #include <stb_image.h>
+#include <vector>
+#include <iostream>
+
+#ifdef SDL_PLATFORM_ANDROID
+	#define SIMPLEUI_ANDROID 1
+#endif
+
+#ifdef SDL_PLATFORM_IOS
+	#define SIMPLEUI_IOS 1
+#endif
 
 namespace SIMPLEUI_CORE {
 
@@ -26,6 +55,10 @@ namespace SIMPLEUI_CORE {
 
 #ifndef RAD2DEG
     #define RAD2DEG (180.0f/PI)
+#endif
+
+#ifndef GL_CONTEXT_LOST
+	#define GL_CONTEXT_LOST 0x0507
 #endif
 
 enum MouseButton : int {
@@ -309,7 +342,6 @@ struct Context {
 	BlendMode blend = BLEND_ALPHA;
 	BlendState custom = { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO, GL_FUNC_ADD, GL_FUNC_ADD, true };
 	GLuint userProgram = 0;
-	GLuint defaultProgram = 0;
 	GLuint vao = 0, vbo = 0;
 	Texture white = {};
 	std::function<void()> flush = [] {};
@@ -318,6 +350,33 @@ struct Context {
 	SDL_GLContext glContext = nullptr;
 	SDL_Cursor* activeCursor = nullptr;
 	int currentCursorId = -1;
+
+	GLenum lastGLError = GL_NO_ERROR;
+
+	#ifdef SIMPLEUI_MOBILE
+		bool inBackground = false;
+		bool lowMemoryWarning = false;
+		std::function<void()> onLowMemory = [] {};
+
+		struct TouchState {
+			SDL_FingerID activeFinger = 0;
+			bool active = false;
+			bool pressed = false;
+			bool released = false;
+			bool dragging = false;
+			Vector2 pos = { 0, 0 };
+			Vector2 startPos = { 0, 0 };
+			Vector2 delta = { 0, 0 };
+			float dragThreshold = 10.0f;
+		};
+		TouchState touch;
+
+		std::string imeComposition;
+		int imeCursor = 0;
+		int imeSelectionLen = 0;
+
+		bool needsGpuReload = false; // true means gpu context was dead 
+	#endif
 
 	unsigned int configFlags = 0;
 	bool windowReady = false;
@@ -362,6 +421,36 @@ inline void OrthoYUp(float* m, float w, float h) {
 	m[12] = -1.0f;
 	m[13] = -1.0f;
 	m[15] = 1.0f;
+}
+
+inline const std::string& AssetBasePath() {
+	static const std::string p = [] {
+		const char* b = SDL_GetBasePath();
+		return std::string(b ? b : "");
+	}();
+	return p;
+}
+
+inline bool IsAbsolutePath(const std::string& p) {
+	return !p.empty() and (p[0] == '/' or p[0] == '\\' or (p.size() > 1 and p[1] == ':'));
+}
+
+inline bool ReadAsset(const std::string& path, std::vector<unsigned char>& out) {
+	auto tryLoad = [&out](const std::string& full) {
+		size_t size = 0;
+		void* data = SDL_LoadFile(full.c_str(), &size);
+		if (!data) return false;
+		out.assign(static_cast<unsigned char*>(data), static_cast<unsigned char*>(data) + size);
+		SDL_free(data);
+		return true;
+	};
+
+#ifndef SDL_PLATFORM_ANDROID
+	if (!IsAbsolutePath(path) and !AssetBasePath().empty()) {
+		if (tryLoad(AssetBasePath() + path)) return true;
+	}
+#endif
+	return tryLoad(path);
 }
 
 inline Image GenImageFromBytes(const void* bytes, int w, int h, int channels) {
@@ -427,10 +516,15 @@ inline Image LoadImageFromMemory(const char* fileType, const unsigned char* file
 
 inline Image LoadImage(const char* fileName) {
 	Image img = { nullptr, 0, 0 };
+	std::vector<unsigned char> bytes;
+	if (!ReadAsset(fileName, bytes)) {
+		std::fprintf(stderr, "asset read failed: %s\n", fileName);
+		return img;
+	}
 	int comp = 0;
-	img.data = stbi_load(fileName, &img.width, &img.height, &comp, 4);
+	img.data = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &img.width, &img.height, &comp, 4);
 	if (!img.data) {
-		std::fprintf(stderr, "image load failed: %s (%s)\n", fileName, stbi_failure_reason());
+		std::fprintf(stderr, "image decode failed: %s (%s)\n", fileName, stbi_failure_reason());
 		img.width = img.height = 0;
 	}
 	return img;
@@ -452,128 +546,336 @@ inline void UnloadImage(Image& img) {
 	img = { nullptr, 0, 0 };
 }
 
-inline void SetTextureFilter(const Texture& t, TextureFilter f) {
-	bool mip = t.mipmaps > 1;
-	GLint mn = f == FILTER_POINT ? (mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST) : (mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-	GLint mg = f == FILTER_POINT ? GL_NEAREST : GL_LINEAR;
-	glTextureParameteri(t.id, GL_TEXTURE_MIN_FILTER, mn);
-	glTextureParameteri(t.id, GL_TEXTURE_MAG_FILTER, mg);
-}
-
-inline int MipLevelCount(int w, int h) {
-	int m = w > h ? w : h;
-	int n = 1;
-	while (m > 1) {
-		m >>= 1;
-		n++;
+inline GLenum CheckGLError(const char* where = nullptr) {
+	GLenum err = glGetError();
+	if (err != GL_NO_ERROR) {
+		g.lastGLError = err;
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "GL error 0x%x at %s", err, where ? where : "?");
+		if (err == GL_OUT_OF_MEMORY) {
+			#ifdef SIMPLEUI_MOBILE
+				g.lowMemoryWarning = true;
+				g.onLowMemory();
+			#endif
+		}
 	}
-	return n;
-}
-
-inline void GenTextureMipmaps(Texture& t) {
-	if (!t.id) return;
-	if (t.mipmaps > 1) {
-		glGenerateTextureMipmap(t.id);
-		return;
+	if (err == GL_CONTEXT_LOST) {
+		#ifdef SIMPLEUI_MOBILE
+			g.needsGpuReload = true;
+		#endif
 	}
-	int levels = MipLevelCount(t.width, t.height);
-	if (levels <= 1) return;
-
-	GLint minF = 0, wrapS = 0, wrapT = 0;
-	glGetTextureParameteriv(t.id, GL_TEXTURE_MIN_FILTER, &minF);
-	glGetTextureParameteriv(t.id, GL_TEXTURE_WRAP_S, &wrapS);
-	glGetTextureParameteriv(t.id, GL_TEXTURE_WRAP_T, &wrapT);
-	bool point = minF == GL_NEAREST or minF == GL_NEAREST_MIPMAP_NEAREST or minF == GL_NEAREST_MIPMAP_LINEAR;
-
-	GLuint id = 0;
-	glCreateTextures(GL_TEXTURE_2D, 1, &id);
-	glTextureStorage2D(id, levels, GL_RGBA8, t.width, t.height);
-	glCopyImageSubData(t.id, GL_TEXTURE_2D, 0, 0, 0, 0, id, GL_TEXTURE_2D, 0, 0, 0, 0, t.width, t.height, 1);
-	glDeleteTextures(1, &t.id);
-
-	t.id = id;
-	t.mipmaps = levels;
-	glTextureParameteri(id, GL_TEXTURE_WRAP_S, wrapS);
-	glTextureParameteri(id, GL_TEXTURE_WRAP_T, wrapT);
-	SetTextureFilter(t, point ? FILTER_POINT : FILTER_BILINEAR);
-	glGenerateTextureMipmap(id);
+	return err;
 }
 
-inline void GenTextureMipmaps(RenderTexture& rt) {
-	GenTextureMipmaps(rt.texture);
-	glNamedFramebufferTexture(rt.id, GL_COLOR_ATTACHMENT0, rt.texture.id, 0);
-}
-
-inline void SetTextureWrap(const Texture& t, TextureWrap w) {
-	GLint v = w == WRAP_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE;
-	glTextureParameteri(t.id, GL_TEXTURE_WRAP_S, v);
-	glTextureParameteri(t.id, GL_TEXTURE_WRAP_T, v);
-}
-
-inline Texture LoadTextureFromImage(const Image& img) {
-	Texture t = { 0, img.width, img.height };
-	if (!img.data or img.width <= 0 or img.height <= 0) return t;
-	glCreateTextures(GL_TEXTURE_2D, 1, &t.id);
-	glTextureStorage2D(t.id, 1, GL_RGBA8, img.width, img.height);
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	glTextureSubImage2D(t.id, 0, 0, 0, img.width, img.height, GL_RGBA, GL_UNSIGNED_BYTE, img.data);
-	SetTextureFilter(t, FILTER_BILINEAR);
-	SetTextureWrap(t, WRAP_CLAMP);
-	return t;
-}
-
-inline void UnloadTexture(Texture& t) {
-	if (t.id) glDeleteTextures(1, &t.id);
-	t = {};
-}
-
-inline Image LoadImageFromTexture(const Texture& t) {
-	Image img = { std::malloc((size_t)t.width * t.height * 4), t.width, t.height };
-	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glGetTextureImage(t.id, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)((size_t)t.width * t.height * 4), img.data);
-	return img;
-}
-
-inline RenderTexture LoadRenderTexture(int w, int h) {
-	RenderTexture rt = {};
-	rt.texture = { 0, w, h };
-	glCreateTextures(GL_TEXTURE_2D, 1, &rt.texture.id);
-	glTextureStorage2D(rt.texture.id, 1, GL_RGBA8, w, h);
-	SetTextureFilter(rt.texture, FILTER_BILINEAR);
-	SetTextureWrap(rt.texture, WRAP_CLAMP);
-
-	glCreateFramebuffers(1, &rt.id);
-	glNamedFramebufferTexture(rt.id, GL_COLOR_ATTACHMENT0, rt.texture.id, 0);
-
-	GLenum status = glCheckNamedFramebufferStatus(rt.id, GL_FRAMEBUFFER);
-	if (status != GL_FRAMEBUFFER_COMPLETE) {
-		std::fprintf(stderr, "framebuffer incomplete: 0x%x\n", status);
-		glDeleteFramebuffers(1, &rt.id);
-		glDeleteTextures(1, &rt.texture.id);
-		return {};
+#ifndef GLES30
+	inline void SetTextureFilter(const Texture& t, TextureFilter f) {
+		bool mip = t.mipmaps > 1;
+		GLint mn = f == FILTER_POINT ? (mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST) : (mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+		GLint mg = f == FILTER_POINT ? GL_NEAREST : GL_LINEAR;
+		glTextureParameteri(t.id, GL_TEXTURE_MIN_FILTER, mn);
+		glTextureParameteri(t.id, GL_TEXTURE_MAG_FILTER, mg);
 	}
 
-	GLboolean scissorWasEnabled = glIsEnabled(GL_SCISSOR_TEST);
-	if (scissorWasEnabled) glDisable(GL_SCISSOR_TEST);
-	const float zero[4] = { 0, 0, 0, 0 };
-	glClearNamedFramebufferfv(rt.id, GL_COLOR, 0, zero);
-	if (scissorWasEnabled) glEnable(GL_SCISSOR_TEST);
-	return rt;
-}
+	inline int MipLevelCount(int w, int h) {
+		int m = w > h ? w : h;
+		int n = 1;
+		while (m > 1) {
+			m >>= 1;
+			n++;
+		}
+		return n;
+	}
 
-inline void UnloadRenderTexture(RenderTexture& rt) {
-	if (rt.id) glDeleteFramebuffers(1, &rt.id);
-	if (rt.texture.id) glDeleteTextures(1, &rt.texture.id);
-	rt = {};
-}
+	inline void GenTextureMipmaps(Texture& t) {
+		if (!t.id) return;
+		if (t.mipmaps > 1) {
+			glGenerateTextureMipmap(t.id);
+			return;
+		}
+		int levels = MipLevelCount(t.width, t.height);
+		if (levels <= 1) return;
 
-inline void ClearRegion(const RenderTexture& rt, Rectangle r) {
-	glEnable(GL_SCISSOR_TEST);
-	glScissor((GLint)r.x, (GLint)r.y, (GLsizei)r.width, (GLsizei)r.height);
-	const float zero[4] = { 0, 0, 0, 0 };
-	glClearNamedFramebufferfv(rt.id, GL_COLOR, 0, zero);
-	glDisable(GL_SCISSOR_TEST);
-}
+		GLint minF = 0, wrapS = 0, wrapT = 0;
+		glGetTextureParameteriv(t.id, GL_TEXTURE_MIN_FILTER, &minF);
+		glGetTextureParameteriv(t.id, GL_TEXTURE_WRAP_S, &wrapS);
+		glGetTextureParameteriv(t.id, GL_TEXTURE_WRAP_T, &wrapT);
+		bool point = minF == GL_NEAREST or minF == GL_NEAREST_MIPMAP_NEAREST or minF == GL_NEAREST_MIPMAP_LINEAR;
+
+		GLuint id = 0;
+		glCreateTextures(GL_TEXTURE_2D, 1, &id);
+		glTextureStorage2D(id, levels, GL_RGBA8, t.width, t.height);
+		glCopyImageSubData(t.id, GL_TEXTURE_2D, 0, 0, 0, 0, id, GL_TEXTURE_2D, 0, 0, 0, 0, t.width, t.height, 1);
+		glDeleteTextures(1, &t.id);
+
+		t.id = id;
+		t.mipmaps = levels;
+		glTextureParameteri(id, GL_TEXTURE_WRAP_S, wrapS);
+		glTextureParameteri(id, GL_TEXTURE_WRAP_T, wrapT);
+		SetTextureFilter(t, point ? FILTER_POINT : FILTER_BILINEAR);
+		glGenerateTextureMipmap(id);
+	}
+
+	inline void GenTextureMipmaps(RenderTexture& rt) {
+		GenTextureMipmaps(rt.texture);
+		glNamedFramebufferTexture(rt.id, GL_COLOR_ATTACHMENT0, rt.texture.id, 0);
+	}
+
+	inline void SetTextureWrap(const Texture& t, TextureWrap w) {
+		GLint v = w == WRAP_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+		glTextureParameteri(t.id, GL_TEXTURE_WRAP_S, v);
+		glTextureParameteri(t.id, GL_TEXTURE_WRAP_T, v);
+	}
+
+	inline Texture LoadTextureFromImage(const Image& img) {
+		Texture t = { 0, img.width, img.height };
+		if (!img.data or img.width <= 0 or img.height <= 0) return t;
+		glCreateTextures(GL_TEXTURE_2D, 1, &t.id);
+		glTextureStorage2D(t.id, 1, GL_RGBA8, img.width, img.height);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTextureSubImage2D(t.id, 0, 0, 0, img.width, img.height, GL_RGBA, GL_UNSIGNED_BYTE, img.data);
+		SetTextureFilter(t, FILTER_BILINEAR);
+		SetTextureWrap(t, WRAP_CLAMP);
+		return t;
+	}
+
+	inline void UnloadTexture(Texture& t) {
+		if (t.id) glDeleteTextures(1, &t.id);
+		t = {};
+	}
+
+	inline Image LoadImageFromTexture(const Texture& t) {
+		Image img = { std::malloc((size_t)t.width * t.height * 4), t.width, t.height };
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glGetTextureImage(t.id, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)((size_t)t.width * t.height * 4), img.data);
+		return img;
+	}
+
+	inline RenderTexture LoadRenderTexture(int w, int h) {
+		RenderTexture rt = {};
+		rt.texture = { 0, w, h };
+		glCreateTextures(GL_TEXTURE_2D, 1, &rt.texture.id);
+		glTextureStorage2D(rt.texture.id, 1, GL_RGBA8, w, h);
+		SetTextureFilter(rt.texture, FILTER_BILINEAR);
+		SetTextureWrap(rt.texture, WRAP_CLAMP);
+
+		glCreateFramebuffers(1, &rt.id);
+		glNamedFramebufferTexture(rt.id, GL_COLOR_ATTACHMENT0, rt.texture.id, 0);
+
+		GLenum status = glCheckNamedFramebufferStatus(rt.id, GL_FRAMEBUFFER);
+		if (status != GL_FRAMEBUFFER_COMPLETE) {
+			std::fprintf(stderr, "framebuffer incomplete: 0x%x\n", status);
+			glDeleteFramebuffers(1, &rt.id);
+			glDeleteTextures(1, &rt.texture.id);
+			return {};
+		}
+
+		GLboolean scissorWasEnabled = glIsEnabled(GL_SCISSOR_TEST);
+		if (scissorWasEnabled) glDisable(GL_SCISSOR_TEST);
+		const float zero[4] = { 0, 0, 0, 0 };
+		glClearNamedFramebufferfv(rt.id, GL_COLOR, 0, zero);
+		if (scissorWasEnabled) glEnable(GL_SCISSOR_TEST);
+		return rt;
+	}
+
+	inline void UnloadRenderTexture(RenderTexture& rt) {
+		if (rt.id) glDeleteFramebuffers(1, &rt.id);
+		if (rt.texture.id) glDeleteTextures(1, &rt.texture.id);
+		rt = {};
+	}
+
+	inline void ClearRegion(const RenderTexture& rt, Rectangle r) {
+		glEnable(GL_SCISSOR_TEST);
+		glScissor((GLint)r.x, (GLint)r.y, (GLsizei)r.width, (GLsizei)r.height);
+		const float zero[4] = { 0, 0, 0, 0 };
+		glClearNamedFramebufferfv(rt.id, GL_COLOR, 0, zero);
+		glDisable(GL_SCISSOR_TEST);
+	}
+#else
+	constexpr int TextureEditUnit = 15;
+
+	struct TextureEdit {
+		explicit TextureEdit(GLuint id) {
+			glActiveTexture(GL_TEXTURE0 + TextureEditUnit);
+			glBindTexture(GL_TEXTURE_2D, id);
+		}
+		~TextureEdit() {
+			glActiveTexture(GL_TEXTURE0);
+		}
+	};
+
+	inline void ApplyTextureFilter(const Texture& t, TextureFilter f) {
+		bool mip = t.mipmaps > 1;
+		GLint mn = f == FILTER_POINT ? (mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST) : (mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+		GLint mg = f == FILTER_POINT ? GL_NEAREST : GL_LINEAR;
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mn);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mg);
+	}
+
+	inline void ApplyTextureWrap(TextureWrap w) {
+		GLint v = w == WRAP_REPEAT ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, v);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, v);
+	}
+
+	inline void SetTextureFilter(const Texture& t, TextureFilter f) {
+		if (!t.id) return;
+		TextureEdit edit(t.id);
+		ApplyTextureFilter(t, f);
+	}
+
+	inline void SetTextureWrap(const Texture& t, TextureWrap w) {
+		if (!t.id) return;
+		TextureEdit edit(t.id);
+		ApplyTextureWrap(w);
+	}
+
+	inline int MipLevelCount(int w, int h) {
+		int m = w > h ? w : h;
+		int n = 1;
+		while (m > 1) {
+			m >>= 1;
+			n++;
+		}
+		return n;
+	}
+
+	inline void GenTextureMipmaps(Texture& t) {
+		if (!t.id) return;
+		int levels = MipLevelCount(t.width, t.height);
+		if (levels <= 1) return;
+
+		TextureEdit edit(t.id);
+		if (t.mipmaps <= 1) {
+			GLint minF = 0;
+			glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &minF);
+			bool point = minF == GL_NEAREST or minF == GL_NEAREST_MIPMAP_NEAREST or minF == GL_NEAREST_MIPMAP_LINEAR;
+			t.mipmaps = levels;
+			ApplyTextureFilter(t, point ? FILTER_POINT : FILTER_BILINEAR);
+		}
+		glGenerateMipmap(GL_TEXTURE_2D);
+	}
+
+	inline void GenTextureMipmaps(RenderTexture& rt) {
+		GenTextureMipmaps(rt.texture);
+	}
+
+	inline Texture LoadTextureFromImage(const Image& img) {
+		Texture t = { 0, img.width, img.height };
+		if (!img.data or img.width <= 0 or img.height <= 0) return t;
+		glGenTextures(1, &t.id);
+		TextureEdit edit(t.id);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.data);
+
+		GLenum err = CheckGLError("LoadTexture");
+		if (err != GL_NO_ERROR) {
+			glDeleteTextures(1, &t.id);
+			return {};
+		}
+
+		ApplyTextureFilter(t, FILTER_BILINEAR);
+		ApplyTextureWrap(WRAP_CLAMP);
+		return t;
+	}
+
+	inline void UnloadTexture(Texture& t) {
+		if (t.id) glDeleteTextures(1, &t.id);
+		t = {};
+	}
+
+	inline Image LoadImageFromTexture(const Texture& t) {
+		Image img = { std::malloc((size_t)t.width * t.height * 4), t.width, t.height };
+		GLint prevRead = 0;
+		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+		GLuint fbo = 0;
+		glGenFramebuffers(1, &fbo);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.id, 0);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, t.width, t.height, GL_RGBA, GL_UNSIGNED_BYTE, img.data);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
+		glDeleteFramebuffers(1, &fbo);
+		return img;
+	}
+
+	inline void CopyTextureRegion(GLuint srcId, GLuint dstId, int dstX, int dstY, int w, int h) {
+		GLint prevRead = 0;
+		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+		GLuint fbo = 0;
+		glGenFramebuffers(1, &fbo);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcId, 0);
+		{
+			TextureEdit edit(dstId);
+			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, dstX, dstY, 0, 0, w, h);
+		}
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
+		glDeleteFramebuffers(1, &fbo);
+	}
+
+	inline void ClearColorBuffer(GLuint fbo) {
+		GLint prev = 0;
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		const float zero[4] = { 0, 0, 0, 0 };
+		glClearBufferfv(GL_COLOR, 0, zero);
+		glBindFramebuffer(GL_FRAMEBUFFER, prev);
+	}
+
+	inline RenderTexture LoadRenderTexture(int w, int h) {
+		RenderTexture rt = {};
+		rt.texture = { 0, w, h };
+		glGenTextures(1, &rt.texture.id);
+		{
+			TextureEdit edit(rt.texture.id);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+			GLenum err = CheckGLError("LoadRenderTexture");
+			if (err != GL_NO_ERROR) {
+				glDeleteTextures(1, &rt.texture.id);
+				return {};
+			}
+
+			ApplyTextureFilter(rt.texture, FILTER_BILINEAR);
+			ApplyTextureWrap(WRAP_CLAMP);
+		}
+
+		GLint prevFbo = 0;
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+		glGenFramebuffers(1, &rt.id);
+		glBindFramebuffer(GL_FRAMEBUFFER, rt.id);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt.texture.id, 0);
+
+		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+		if (status != GL_FRAMEBUFFER_COMPLETE) {
+			std::fprintf(stderr, "framebuffer incomplete: 0x%x\n", status);
+			glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+			glDeleteFramebuffers(1, &rt.id);
+			glDeleteTextures(1, &rt.texture.id);
+			return {};
+		}
+
+		GLboolean scissorWasEnabled = glIsEnabled(GL_SCISSOR_TEST);
+		if (scissorWasEnabled) glDisable(GL_SCISSOR_TEST);
+		const float zero[4] = { 0, 0, 0, 0 };
+		glClearBufferfv(GL_COLOR, 0, zero);
+		if (scissorWasEnabled) glEnable(GL_SCISSOR_TEST);
+		glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+		return rt;
+	}
+
+	inline void UnloadRenderTexture(RenderTexture& rt) {
+		if (rt.id) glDeleteFramebuffers(1, &rt.id);
+		if (rt.texture.id) glDeleteTextures(1, &rt.texture.id);
+		rt = {};
+	}
+
+	inline void ClearRegion(const RenderTexture& rt, Rectangle r) {
+		glEnable(GL_SCISSOR_TEST);
+		glScissor((GLint)r.x, (GLint)r.y, (GLsizei)r.width, (GLsizei)r.height);
+		ClearColorBuffer(rt.id);
+		glDisable(GL_SCISSOR_TEST);
+	}
+#endif
 
 inline BlendState BlendStateFor(BlendMode m) {
 	switch (m) {
@@ -690,44 +992,6 @@ inline int GetShaderLocation(Shader s, const char* name) {
 	return glGetUniformLocation(s.id, name);
 }
 
-inline void SetShaderValue(Shader s, int loc, const void* v, UniformType t) {
-	if (loc < 0) return;
-	switch (t) {
-	case UNIFORM_FLOAT: glProgramUniform1fv(s.id, loc, 1, (const float*)v); break;
-	case UNIFORM_VEC2:  glProgramUniform2fv(s.id, loc, 1, (const float*)v); break;
-	case UNIFORM_VEC3:  glProgramUniform3fv(s.id, loc, 1, (const float*)v); break;
-	case UNIFORM_VEC4:  glProgramUniform4fv(s.id, loc, 1, (const float*)v); break;
-	case UNIFORM_INT:   glProgramUniform1iv(s.id, loc, 1, (const int*)v); break;
-	case UNIFORM_MAT4:  glProgramUniformMatrix4fv(s.id, loc, 1, GL_FALSE, (const float*)v); break;
-	}
-}
-
-inline const char* DefaultVS = R"(
-#version 460 core
-layout(location = 0) in vec2 inPos;
-layout(location = 1) in vec2 inUV;
-layout(location = 2) in vec4 inColor;
-layout(location = 0) uniform mat4 mvp;
-out vec2 uv;
-out vec4 color;
-void main() {
-	uv = inUV;
-	color = inColor;
-	gl_Position = mvp * vec4(inPos, 0.0, 1.0);
-}
-)";
-
-inline const char* DefaultFS = R"(
-#version 460 core
-in vec2 uv;
-in vec4 color;
-layout(location = 1) uniform sampler2D tex;
-out vec4 outColor;
-void main() {
-	outColor = texture(tex, uv) * color;
-}
-)";
-
 struct Vertex { float x, y, u, v; uint8_t r, g, b, a; };
 
 inline bool InitCore(int w, int h) {
@@ -735,22 +999,35 @@ inline bool InitCore(int w, int h) {
 	g.winH = h;
 	OrthoYDown(g.mvp, (float)w, (float)h);
 
-	g.defaultProgram = LoadShaderFromMemory(DefaultVS, DefaultFS).id;
-	if (!g.defaultProgram) return false;
-
-	glCreateVertexArrays(1, &g.vao);
-	glCreateBuffers(1, &g.vbo);
-	glNamedBufferStorage(g.vbo, sizeof(Vertex) * 6, nullptr, GL_DYNAMIC_STORAGE_BIT);
-	glVertexArrayVertexBuffer(g.vao, 0, g.vbo, 0, sizeof(Vertex));
-	glEnableVertexArrayAttrib(g.vao, 0);
-	glEnableVertexArrayAttrib(g.vao, 1);
-	glEnableVertexArrayAttrib(g.vao, 2);
-	glVertexArrayAttribFormat(g.vao, 0, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
-	glVertexArrayAttribFormat(g.vao, 1, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, u));
-	glVertexArrayAttribFormat(g.vao, 2, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Vertex, r));
-	glVertexArrayAttribBinding(g.vao, 0, 0);
-	glVertexArrayAttribBinding(g.vao, 1, 0);
-	glVertexArrayAttribBinding(g.vao, 2, 0);
+	#ifndef GLES30
+		glCreateVertexArrays(1, &g.vao);
+		glCreateBuffers(1, &g.vbo);
+		glNamedBufferStorage(g.vbo, sizeof(Vertex) * 6, nullptr, GL_DYNAMIC_STORAGE_BIT);
+		glVertexArrayVertexBuffer(g.vao, 0, g.vbo, 0, sizeof(Vertex));
+		glEnableVertexArrayAttrib(g.vao, 0);
+		glEnableVertexArrayAttrib(g.vao, 1);
+		glEnableVertexArrayAttrib(g.vao, 2);
+		glVertexArrayAttribFormat(g.vao, 0, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
+		glVertexArrayAttribFormat(g.vao, 1, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, u));
+		glVertexArrayAttribFormat(g.vao, 2, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Vertex, r));
+		glVertexArrayAttribBinding(g.vao, 0, 0);
+		glVertexArrayAttribBinding(g.vao, 1, 0);
+		glVertexArrayAttribBinding(g.vao, 2, 0);
+	#else
+		glGenVertexArrays(1, &g.vao);
+		glGenBuffers(1, &g.vbo);
+		glBindVertexArray(g.vao);
+		glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(Vertex) * 6, nullptr, GL_DYNAMIC_DRAW);
+		glEnableVertexAttribArray(0);
+		glEnableVertexAttribArray(1);
+		glEnableVertexAttribArray(2);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<const void*>(offsetof(Vertex, x)));
+		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<const void*>(offsetof(Vertex, u)));
+		glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex), reinterpret_cast<const void*>(offsetof(Vertex, r)));
+		glBindVertexArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	#endif
 
 	uint8_t px[4] = { 255, 255, 255, 255 };
 	Image one = { px, 1, 1 };
@@ -827,6 +1104,11 @@ inline void ResetFrameInput() {
 	std::memset(g.keyRepeated, 0, sizeof(g.keyRepeated));
 	std::memset(g.mouseReleased, 0, sizeof(g.mouseReleased));
 	std::memset(g.keyPressed, 0, sizeof(g.keyPressed));
+	#ifdef SIMPLEUI_MOBILE
+		g.touch.pressed = false;
+		g.touch.released = false;
+		g.touch.delta = { 0, 0 };
+	#endif
 	g.mouseWheel = 0.0f;
 	g.charQueue.clear();
 }
@@ -890,6 +1172,10 @@ inline void ProcessEvent(const SDL_Event& e) {
 		break;
 	}
 	case SDL_EVENT_TEXT_INPUT: {
+		#ifdef SIMPLEUI_MOBILE
+			g.imeComposition.clear();
+		#endif
+
 		const char* text = e.text.text;
 		while (text and *text) {
 			int sz = 0;
@@ -900,6 +1186,89 @@ inline void ProcessEvent(const SDL_Event& e) {
 		}
 		break;
 	}
+
+	// For mobile GL ES 3.0
+
+	#ifdef SIMPLEUI_MOBILE
+		case SDL_EVENT_WILL_ENTER_BACKGROUND:
+			g.inBackground = true;
+			break;
+		case SDL_EVENT_DID_ENTER_FOREGROUND:
+			g.inBackground = false;
+			g.lastFrameTimeNS = SDL_GetTicksNS();
+			break;
+		case SDL_EVENT_LOW_MEMORY:
+			g.lowMemoryWarning = true;
+			g.onLowMemory(); 
+			break;
+
+		case SDL_EVENT_FINGER_DOWN: {
+			if (!g.touch.active) {
+				g.touch.active = true;
+				g.touch.activeFinger = e.tfinger.fingerID;
+				g.touch.pos = { e.tfinger.x * g.winW, e.tfinger.y * g.winH };
+				g.touch.startPos = g.touch.pos;
+				g.touch.delta = { 0, 0 };
+				g.touch.pressed = true;
+				g.touch.dragging = false;
+
+				g.mousePressed[MOUSE_BUTTON_LEFT] = true;
+				g.mouseDown[MOUSE_BUTTON_LEFT] = true;
+			}
+			break;
+		}
+		case SDL_EVENT_FINGER_MOTION: {
+			if (g.touch.active and e.tfinger.fingerID == g.touch.activeFinger) {
+				Vector2 next = { e.tfinger.x * g.winW, e.tfinger.y * g.winH };
+				g.touch.delta.x += next.x - g.touch.pos.x;
+				g.touch.delta.y += next.y - g.touch.pos.y;
+				g.touch.pos = next;
+
+				if (!g.touch.dragging) {
+					float dx = next.x - g.touch.startPos.x;
+					float dy = next.y - g.touch.startPos.y;
+					if (dx * dx + dy * dy >= g.touch.dragThreshold * g.touch.dragThreshold) {
+						g.touch.dragging = true;
+					}
+				}
+			}
+			break;
+		}
+		case SDL_EVENT_FINGER_UP: {
+			if (g.touch.active and e.tfinger.fingerID == g.touch.activeFinger) {
+				bool wasDragging = g.touch.dragging;
+				g.touch.pos = { e.tfinger.x * g.winW, e.tfinger.y * g.winH };
+				g.touch.active = false;
+				g.touch.released = true;
+				g.touch.dragging = false;
+
+				g.mouseDown[MOUSE_BUTTON_LEFT] = false;
+				if (!wasDragging) {
+					g.mouseReleased[MOUSE_BUTTON_LEFT] = true;
+				}
+			}
+			break;
+		}
+		case SDL_EVENT_FINGER_CANCELED: {
+			if (g.touch.active and e.tfinger.fingerID == g.touch.activeFinger) {
+				g.touch.active = false;
+				g.touch.dragging = false;
+				g.mouseDown[MOUSE_BUTTON_LEFT] = false;
+			}
+			break;
+		}
+
+		case SDL_EVENT_TEXT_EDITING: {
+			g.imeComposition = e.edit.text ? e.edit.text : "";
+			g.imeCursor = e.edit.start;
+			g.imeSelectionLen = e.edit.length;
+			break;	
+		}
+	#endif
+	case SDL_EVENT_TERMINATING:
+		g.shouldClose = true;
+		break;
+
 	default:
 		break;
 	}
@@ -975,15 +1344,77 @@ inline void EndOverlay() {
 	ResetFrameInput();
 }
 
+void restoreGPUcontext();
+
+inline void DebugKillGLContext() {
+	if (!g.window) return;
+	SDL_GL_MakeCurrent(g.window, nullptr);
+	if (g.glContext) {
+		SDL_GL_DestroyContext(g.glContext);
+		g.glContext = nullptr;
+	}
+}
+
 inline void BeginDrawing() {
+	#ifdef SIMPLEUI_MOBILE
+		if (g.inBackground) return;
+
+		if (SDL_GL_GetCurrentContext() == nullptr) {
+			g.needsGpuReload = true;
+			restoreGPUcontext();
+			return;
+		}
+	#endif
+	
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glViewport(0, 0, g.fbW, g.fbH);
 	OrthoYDown(g.mvp, (float)g.winW, (float)g.winH);
 }
 
+inline void ClearBackground(Color c) {
+	#ifdef SIMPLEUI_MOBILE
+		if (g.inBackground) return;
+	#endif
+	glClearColor(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+}
+
 inline void EndDrawing() {
+	#ifdef SIMPLEUI_MOBILE
+		if (g.inBackground) {
+			SDL_Delay(16);
+			g.lastFrameTimeNS = SDL_GetTicksNS();
+			g.frameTime = 0.0f;
+			PollEvents();
+			return;
+		}
+	#endif
+
+	if (!g.window) return;
+
+	#ifdef SIMPLEUI_MOBILE
+		if (SDL_GL_GetCurrentContext() == nullptr) {
+			g.needsGpuReload = true;
+			restoreGPUcontext();
+			PollEvents();
+			return;
+		}
+	#endif
+
 	g.flush();
-	if (g.window) SDL_GL_SwapWindow(g.window);
+
+	#ifdef SIMPLEUI_MOBILE
+		bool lost = CheckGLError("EndDrawing") == GL_CONTEXT_LOST;
+		bool swapped = SDL_GL_SwapWindow(g.window);
+		if (lost or !swapped) {
+			g.needsGpuReload = true;
+			restoreGPUcontext();
+			PollEvents();
+			return;
+		}
+	#else
+		SDL_GL_SwapWindow(g.window);
+	#endif
 
 	uint64_t now = SDL_GetTicksNS();
 	uint64_t elapsed = now - g.lastFrameTimeNS;
@@ -1001,17 +1432,22 @@ inline void EndDrawing() {
 	PollEvents();
 }
 
-inline void ClearBackground(Color c) {
-	glClearColor(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
-	glClear(GL_COLOR_BUFFER_BIT);
-}
-
-inline void UpdateTextureRec(const Texture& t, Rectangle r, const void* rgba) {
-	if (!t.id or !rgba) return;
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	glTextureSubImage2D(t.id, 0, (GLint)r.x, (GLint)r.y, (GLsizei)r.width, (GLsizei)r.height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-	if (t.mipmaps > 1) glGenerateTextureMipmap(t.id);
-}
+#ifndef GLES30
+	inline void UpdateTextureRec(const Texture& t, Rectangle r, const void* rgba) {
+		if (!t.id or !rgba) return;
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTextureSubImage2D(t.id, 0, (GLint)r.x, (GLint)r.y, (GLsizei)r.width, (GLsizei)r.height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+		if (t.mipmaps > 1) glGenerateTextureMipmap(t.id);
+	}
+#else
+	inline void UpdateTextureRec(const Texture& t, Rectangle r, const void* rgba) {
+		if (!t.id or !rgba) return;
+		TextureEdit edit(t.id);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, (GLint)r.x, (GLint)r.y, (GLsizei)r.width, (GLsizei)r.height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+		if (t.mipmaps > 1) glGenerateMipmap(GL_TEXTURE_2D);
+	}
+#endif
 
 inline void UpdateTexture(const Texture& t, const void* rgba) {
 	UpdateTextureRec(t, { 0, 0, (float)t.width, (float)t.height }, rgba);
@@ -1162,10 +1598,20 @@ inline int GetCharPressed() {
 	return cp;
 }
 
-inline float GetMouseWheelMove() {
-	return g.mouseWheel;
+inline bool IsDragging() {
+#ifdef SIMPLEUI_MOBILE
+	return g.touch.dragging;
+#else
+	return false;
+#endif
 }
 
+inline float GetMouseWheelMove() {
+#ifdef SIMPLEUI_MOBILE
+	if (g.touch.dragging) return g.touch.delta.y * 0.05f;
+#endif
+	return g.mouseWheel;
+}
 inline bool IsWindowReady() {
 	return g.windowReady;
 }
@@ -1209,9 +1655,13 @@ inline bool IsCursorOnWindow() {
 }
 
 inline Vector2 GetMousePosition() {
-	float x = 0.0f, y = 0.0f;
-	SDL_GetMouseState(&x, &y);
-	return { x, y };
+	#ifdef SIMPLEUI_MOBILE
+		return g.touch.pos;
+	#else
+		float x = 0.0f, y = 0.0f;
+		SDL_GetMouseState(&x, &y);
+		return { x, y };
+	#endif
 }
 
 inline int GetWindowWidth() {
@@ -1239,17 +1689,22 @@ inline Vector2 GetWindowPosition() {
 }
 
 inline void SetWindowSize(int width, int height) {
-	if (!g.window) return;
+#ifndef SIMPLEUI_MOBILE
+    if (!g.window) return;
 	SDL_SetWindowSize(g.window, width, height);
 	CoreResize(width, height);
+#endif
 }
 
 inline void SetWindowMinSize(int width, int height) {
-	if (g.window) SDL_SetWindowMinimumSize(g.window, width, height);
+#ifndef SIMPLEUI_MOBILE
+    if (g.window) SDL_SetWindowMinimumSize(g.window, width, height);
+#endif
 }
 
 inline void SetWindowIcon(const Image& icon) {
-	if (!g.window or !icon.data or icon.width <= 0 or icon.height <= 0) return;
+#ifndef SIMPLEUI_MOBILE
+    if (!g.window or !icon.data or icon.width <= 0 or icon.height <= 0) return;
 	SDL_Surface* surf = SDL_CreateSurfaceFrom(
 		icon.width,
 		icon.height,
@@ -1260,6 +1715,7 @@ inline void SetWindowIcon(const Image& icon) {
 	if (!surf) return;
 	SDL_SetWindowIcon(g.window, surf);
 	SDL_DestroySurface(surf);
+#endif
 }
 
 inline void SetConfigFlags(unsigned int flags) {
@@ -1277,10 +1733,6 @@ inline void DestroyGLResources() {
 	if (ctx.vbo) {
 		glDeleteBuffers(1, &ctx.vbo);
 		ctx.vbo = 0;
-	}
-	if (ctx.defaultProgram) {
-		glDeleteProgram(ctx.defaultProgram);
-		ctx.defaultProgram = 0;
 	}
 }
 
@@ -1313,16 +1765,47 @@ inline void CloseWindow() {
 	g.shouldClose = false;
 }
 
+inline void StartTextInput(Rectangle inputArea = { 0, 0, 0, 0 }) {
+	if (!g.window) return;
+	if (inputArea.width > 0 and inputArea.height > 0) {
+		SDL_Rect r = { (int)inputArea.x, (int)inputArea.y, (int)inputArea.width, (int)inputArea.height };
+		SDL_SetTextInputArea(g.window, &r, 0);
+	}
+	SDL_StartTextInput(g.window);
+}
+
+inline void StopTextInput() {
+	if (!g.window) return;
+	SDL_StopTextInput(g.window);
+}
+
+inline bool IsScreenKeyboardShown() {
+	return g.window and SDL_ScreenKeyboardShown(g.window);
+}
+
 inline void InitWindow(int width, int height, const std::string& name) {
     g.ownsWindow = true;
+
+	#ifdef SIMPLEUI_MOBILE
+		SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+		SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+	#endif
+
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
 		std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
 		return;
 	}
 
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 6);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+	#ifdef GLES30
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+	#else
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 6);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+	#endif
+	
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
 	if (g.configFlags & FLAG_MSAA_4X_HINT) {
@@ -1341,7 +1824,24 @@ inline void InitWindow(int width, int height, const std::string& name) {
 	if (g.configFlags & FLAG_WINDOW_TRANSPARENT) winFlags |= SDL_WINDOW_TRANSPARENT;
 	if (g.configFlags & FLAG_WINDOW_HIGHDPI)     winFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
 
-	g.window = SDL_CreateWindow(name.c_str(), width, height, winFlags);
+    #ifdef SIMPLEUI_MOBILE
+        SDL_DisplayID display = SDL_GetPrimaryDisplay();
+        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display);
+        if (mode) {
+            width = mode->w;
+            height = mode->h;
+        }
+        winFlags |= SDL_WINDOW_RESIZABLE;
+    #endif
+
+    g.window = SDL_CreateWindow(name.c_str(), width, height, winFlags);
+
+    int actualW = 0, actualH = 0;
+    SDL_GetWindowSize(g.window, &actualW, &actualH);
+    if (actualW > 0 and actualH > 0) {
+        g.winW = actualW;
+        g.winH = actualH;
+    }
 	if (!g.window) {
 		std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
 		SDL_Quit();
@@ -1360,15 +1860,19 @@ inline void InitWindow(int width, int height, const std::string& name) {
 	SDL_GL_MakeCurrent(g.window, g.glContext);
 	SDL_GL_SetSwapInterval((g.configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
 
-	if (!gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress)) {
+	if (!SUI_GLAD_LOAD((GLADloadfunc)SDL_GL_GetProcAddress)) {
 		std::fprintf(stderr, "gladLoadGL failed\n");
 		CloseWindow();
 		return;
 	}
 
-	if (g.configFlags & FLAG_MSAA_4X_HINT) {
-		glEnable(GL_MULTISAMPLE);
-	}
+	std::cout << glGetString(GL_VERSION) << std::endl;
+
+	#ifndef GLES30
+		if (g.configFlags & FLAG_MSAA_4X_HINT) {
+			glEnable(GL_MULTISAMPLE);
+		}
+	#endif
 
 	if (!InitCore(width, height)) {
 		CloseWindow();
@@ -1382,6 +1886,57 @@ inline void InitWindow(int width, int height, const std::string& name) {
 	g.frameTime = 0.0f;
 	g.shouldClose = false;
 	g.windowReady = true;
+}
+
+inline void restoreGPUcontext() {
+	g.white = {};
+	g.vao = 0;
+	g.vbo = 0;
+	g.userProgram = 0;
+	g.lastGLError = GL_NO_ERROR;
+
+	if (!g.window) return;
+
+	std::fprintf(stdout, "restoreGPUcontext: context restore started: %s\n");
+
+	if (g.ownsWindow) {
+		if (g.glContext) {
+			SDL_GL_DestroyContext(g.glContext);
+			g.glContext = nullptr;
+		}
+
+		g.glContext = SDL_GL_CreateContext(g.window);
+		if (!g.glContext) {
+			std::fprintf(stderr, "restoreGPUcontext: SDL_GL_CreateContext failed: %s\n", SDL_GetError());
+			return;
+		}
+		if (!SDL_GL_MakeCurrent(g.window, g.glContext)) {
+			std::fprintf(stderr, "restoreGPUcontext: SDL_GL_MakeCurrent failed: %s\n", SDL_GetError());
+			return;
+		}
+		SDL_GL_SetSwapInterval((g.configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
+	} else {
+		g.glContext = SDL_GL_GetCurrentContext();
+		if (!g.glContext) return;
+	}
+
+	if (!SUI_GLAD_LOAD((GLADloadfunc)SDL_GL_GetProcAddress)) {
+		std::fprintf(stderr, "restoreGPUcontext: glad reload failed\n");
+		return;
+	}
+
+	int w = 0, h = 0;
+	SDL_GetWindowSize(g.window, &w, &h);
+	if (w <= 0 or h <= 0) {
+		w = g.winW;
+		h = g.winH;
+	}
+
+	if (!InitCore(w, h)) return;
+	CoreResize(w, h);
+
+	g.lastFrameTimeNS = SDL_GetTicksNS();
+	g.frameTime = 0.0f;
 }
 
 inline bool WindowShouldClose() {

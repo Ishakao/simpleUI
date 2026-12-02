@@ -117,7 +117,8 @@ using SIMPLEUI_CORE::GetFrameTime;
 using SIMPLEUI_CORE::GetMousePosition;
 using SIMPLEUI_CORE::GetMonitorRefreshRate;
 using SIMPLEUI_CORE::GetCurrentMonitor;
-using SIMPLEUI_CORE::GetMouseWheelMove;
+using SIMPLEUI_CORE::GetMouseWheelMoveX;
+using SIMPLEUI_CORE::GetMouseWheelMoveY;
 using SIMPLEUI_CORE::GetCharPressed;
 using SIMPLEUI_CORE::GetClipboardText;
 using SIMPLEUI_CORE::IsKeyDown;
@@ -4586,7 +4587,11 @@ private:
 		float maxX = -FLT_MAX;
 		float maxY = -FLT_MAX;
 
-		accumulateBounds(generalObj, 0, 0, RealSize.x, RealSize.y, minX, minY, maxX, maxY);
+		Vector2 base = {
+			std::max(RealSize.x, CanvasSize.x * RealSize.x + CanvasSizeOffset.x),
+			std::max(RealSize.y, CanvasSize.y * RealSize.y + CanvasSizeOffset.y)
+		};
+		accumulateBounds(generalObj, 0, 0, base.x, base.y, minX, minY, maxX, maxY);
 
 		if (minX > maxX or minY > maxY) return false;
 
@@ -4796,6 +4801,7 @@ public:
 			for (auto& [id, ptr] : toUpdateSectors) {
 				if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
 				ptr->inSectorQueue = false;
+				if (ptr->Parent != this) continue;
 				secUpd(ptr);
 			}
 
@@ -4809,7 +4815,7 @@ public:
 					s->lastFrameSorted = SIMPLEUI_CONTEXT::framesSinceStart;
 					sortSector(s);
 				}
-
+				
 				for (auto& [id, ptr] : s->Objects) {
 					if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
 					ptr->Update(tempRes);
@@ -4951,8 +4957,8 @@ public:
 		}
 
 		if (ScrollEnabled) {
-			float WheelMove = GetMouseWheelMove();
-			if (WheelMove != 0) {
+			Vector2 WheelMove = {GetMouseWheelMoveX(), GetMouseWheelMoveY()};
+			if (WheelMove.x != 0 or WheelMove.y != 0) {
 				bool entered = false;
 
 				bool enterAllowed = EECenterAllowed();
@@ -4961,14 +4967,20 @@ public:
 					entered = true;
 				}
 
+				bool IsXAble = IsKeyDown(KEY_LEFT_SHIFT);
+
 				if (entered) {
-					bool isY = (Direction == 'Y' or (!IsKeyDown(KEY_LEFT_SHIFT) and Direction == 'B'));
-					bool isX = (Direction == 'X' or (IsKeyDown(KEY_LEFT_SHIFT) and Direction == 'B'));
+					float dx = WheelMove.x;
+					float dy = WheelMove.y;
+					if (IsXAble and dx == 0 and Direction != 'Y') { dx = dy; dy = 0; }
+
+					bool isY = dy != 0 and (Direction == 'Y' or Direction == 'B');
+					bool isX = dx != 0 and (Direction == 'X' or Direction == 'B');
 
 					if (isY) {
 						float currentY = (RealSize.y * CanvasPosition.y) + CanvasPositionOffset.y;
 						float totalStep = (RealSize.y * ScrollSpeed) + ScrollSpeedOffset;
-						float newTotalY = currentY - (WheelMove * totalStep);
+						float newTotalY = currentY - (dy * totalStep);
 
 						newTotalY = std::clamp(newTotalY, 0.0f, maxScrollY);
 
@@ -4982,10 +4994,12 @@ public:
 							CanvasPositionOffset.y = newY;
 							CanvasPosition.y = newY1;
 						}
-					} else if (isX) {
+					}
+					
+					if (isX) {
 						float currentX = (RealSize.x * CanvasPosition.x) + CanvasPositionOffset.x;
 						float totalStep = (RealSize.x * ScrollSpeed) + ScrollSpeedOffset;
-						float newTotalX = currentX - (WheelMove * totalStep);
+						float newTotalX = currentX - (dx * totalStep);
 
 						newTotalX = std::clamp(newTotalX, 0.0f, maxScrollX);
 
@@ -5239,7 +5253,7 @@ public:
 	int MaxVisibleSymbols = -1;
 	bool MaxVisibleRight = false;
 	bool RoundText = true; // Cropping text which pixels placed out of rounded border
-	bool Textured = false; // Text will bake into texture and texture will be drawn on FB. Textured better in static scenes (uses more VRAM).
+	bool Textured = false; // Text will bake into texture. (Not recommended by performance for sure It's here just for my childish stupidity)
 	bool UsePerSymbolColor = false;
 
 	void SetPerSymbolColor(const std::vector<Color>& c) { // Set different color for every symbol.
@@ -5743,7 +5757,7 @@ public:
 	bool CanType = true;
 	bool CanClick = true;
 	bool UsePerSymbolColor = false;
-	bool Textured = false;
+	bool Textured = false; // Text will bake into texture. (Not recommended by performance for sure It's here just for my childish stupidity)
 
 	int VPScrollSpeed = -1; // Scroll speed of camera viewport in pixels for VIEWPORTED_** type TextBox. Basic speed -1 (-1 means speed will be same as TextSize)
 	Color VPSliderColor = { 15,15,15,255 };
@@ -6066,8 +6080,8 @@ public:
 
 		if (Type != TextBoxType::TEXTBOX_RESIZING) {
 			if (VPScrollEnabled) {
-				float WheelMove = GetMouseWheelMove();
-				if (WheelMove != 0) {
+				Vector2 WheelMove = {GetMouseWheelMoveX(), GetMouseWheelMoveY()};
+				if (WheelMove.x != 0 or WheelMove.y != 0) {
 					bool entered = false;
 
 					bool enterAllowed = EECenterAllowed();
@@ -6076,9 +6090,15 @@ public:
 						entered = true;
 					}
 
+					bool IsXAble = IsKeyDown(KEY_LEFT_SHIFT);
+
 					if (entered) {
-						bool isY = (VPDirection == 'Y' or (!IsKeyDown(KEY_LEFT_SHIFT) and VPDirection == 'B'));
-						bool isX = (VPDirection == 'X' or (IsKeyDown(KEY_LEFT_SHIFT) and VPDirection == 'B'));
+						float dx = WheelMove.x;
+						float dy = WheelMove.y;
+						if (IsXAble and dx == 0 and VPDirection != 'Y') { dx = dy; dy = 0; }
+
+						bool isY = dy != 0 and (VPDirection == 'Y' or VPDirection == 'B');
+						bool isX = dx != 0 and (VPDirection == 'X' or VPDirection == 'B');
 
 						Vector2 full = MeasureTextEx(getFont(FontFaceIndex), Text.c_str(), textParams.z, Spacing);
 
@@ -6088,7 +6108,7 @@ public:
 						if (isY) {
 							float currentY = ViewportPosition.y;
 							float totalStep = (VPScrollSpeed >= 0 ? VPScrollSpeed : TextSize);
-							float newTotalY = currentY - (WheelMove * totalStep);
+							float newTotalY = currentY - (dy * totalStep);
 
 							newTotalY = std::clamp(newTotalY, 0.0f, maxScrollY);
 
@@ -6097,10 +6117,12 @@ public:
 							} else {
 								ViewportPosition.y = newTotalY;
 							}
-						} else if (isX) {
+						}
+						
+						if (isX) {
 							float currentX = ViewportPosition.x;
 							float totalStep = (VPScrollSpeed >= 0 ? VPScrollSpeed : TextSize);
-							float newTotalX = currentX - (WheelMove * totalStep);
+							float newTotalX = currentX - (dx * totalStep);
 
 							newTotalX = std::clamp(newTotalX, 0.0f, maxScrollX);
 
@@ -6280,13 +6302,7 @@ public:
 			}
 
 			if (IsKeyDown(KEY_LEFT_CONTROL) and (IsKeyPressed(KEY_V) or IsKeyRepeated(KEY_V)) and ClipboardPasteAllowed) {
-				std::string clipboardText;
-
-				try {
-					clipboardText = normalizeLine(GetClipboardText());
-				} catch (const std::logic_error& e) {
-					clipboardText = "";
-				}
+				std::string clipboardText = normalizeLine(GetClipboardText());
 
 				if (!clipboardText.empty()) {
 					std::vector<int> offsets = getCharOffsets(clipboardText);
@@ -7366,7 +7382,7 @@ inline void DrawFrame(Instance* StartInstance) {
 
         if (SIMPLEUI_CORE::g.needsGpuReload and SDL_GL_GetCurrentContext()) {
             SIMPLEUI_CORE::g.needsGpuReload = false;
-
+			
             SIMPLEUI_CONTEXT::RectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_CONTEXT::RectangleRoundnessShaderVertexBytes, SIMPLEUI_CONTEXT::RectangleRoundnessShaderFragmentBytes);
             SIMPLEUI_CONTEXT::CurrentCustomShader = -1;
 

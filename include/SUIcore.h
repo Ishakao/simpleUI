@@ -386,7 +386,7 @@ struct Context {
 	bool mouseDown[MOUSE_BUTTON_COUNT] = {};
 	bool mousePressed[MOUSE_BUTTON_COUNT] = {};
 	bool mouseReleased[MOUSE_BUTTON_COUNT] = {};
-	float mouseWheel = 0.0f;
+	Vector2 mouseWheel = { 0,0 };
 
 	bool keyDown[SDL_SCANCODE_COUNT] = {};
 	bool keyRepeated[SDL_SCANCODE_COUNT] = {};
@@ -1109,7 +1109,7 @@ inline void ResetFrameInput() {
 		g.touch.released = false;
 		g.touch.delta = { 0, 0 };
 	#endif
-	g.mouseWheel = 0.0f;
+	g.mouseWheel = {0.0f, 0.0f};
 	g.charQueue.clear();
 }
 
@@ -1153,7 +1153,8 @@ inline void ProcessEvent(const SDL_Event& e) {
 		break;
 	}
 	case SDL_EVENT_MOUSE_WHEEL:
-		g.mouseWheel += e.wheel.y;
+		g.mouseWheel.y += e.wheel.y;
+		g.mouseWheel.x += e.wheel.x;
 		break;
 	case SDL_EVENT_KEY_DOWN: {
 		SDL_Scancode sc = e.key.scancode;
@@ -1606,12 +1607,20 @@ inline bool IsDragging() {
 #endif
 }
 
-inline float GetMouseWheelMove() {
+inline float GetMouseWheelMoveY() {
 #ifdef SIMPLEUI_MOBILE
 	if (g.touch.dragging) return g.touch.delta.y * 0.05f;
 #endif
-	return g.mouseWheel;
+	return g.mouseWheel.y;
 }
+
+inline float GetMouseWheelMoveX() {
+#ifdef SIMPLEUI_MOBILE
+	if (g.touch.dragging) return g.touch.delta.x * 0.05f;
+#endif
+	return g.mouseWheel.x;
+}
+
 inline bool IsWindowReady() {
 	return g.windowReady;
 }

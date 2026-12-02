@@ -116,7 +116,8 @@ if(ANDROID)
     set(SUI_TARGET main)
 else()
     add_executable(SIMPLEUI_TEST
-        examples/01_basics_and_animations.cpp
+        #examples/01_basics_and_animations.cpp
+        src/test1.cpp
         include/SUIutils.cpp
     )
     set(SUI_TARGET SIMPLEUI_TEST)

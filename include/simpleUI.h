@@ -52,7 +52,6 @@
 
 #pragma once
 
-#define _CRT_SECURE_NO_WARNINGS
 #include <cstdarg>
 #include <cstring>
 
@@ -361,9 +360,11 @@ struct IChangedSignal {
 	friend inline void Delete(Instance*);
 	virtual ~IChangedSignal() = default;
 	virtual void Update() = 0;
-
 protected:
 	bool deleted = false;
+
+public:
+	void Disconnect();
 };
 
 class GradientData;
@@ -766,13 +767,7 @@ namespace SIMPLEUI_CONTEXT {
 	inline std::unordered_map<Instance*, std::vector<IChangedSignal*>> SafeActiveSignals;
 
 	inline std::vector<Instance*> WillDelete;
-	inline void CollectDeadObjects() {
-		for (int i = 0; i < WillDelete.size(); i++) {
-			delete WillDelete[i];
-		}
-
-		WillDelete.clear();
-	}
+	inline void CollectDeadObjects();
 
 	struct ClipData {
 		float x, y, w, h;
@@ -1111,7 +1106,7 @@ public:
 		return att;
 	}
 
-	Atlas(int size = DEFAULT_ATLAS_SIZE, int pad = 2) : padding(pad) {
+	Atlas(int size = DEFAULT_ATLAS_SIZE, int pad = 4) : padding(pad) {
 		tex = SIMPLEUI_CORE::LoadRenderTexture(size, size);
 		if (tex.id) {
 			loaded = true;
@@ -1130,6 +1125,8 @@ public:
 	Atlas& operator=(const Atlas&) = delete;
 
 	~Atlas() {
+		std::cout << YELLOW_ANSI << "Unloaded atlas [" << tex.id << "] (" << tex.texture.width << "x" << tex.texture.height << ")" << DEFAULT_ANSI << std::endl;
+
 		SIMPLEUI_CORE::UnloadRenderTexture(tex);
 
 		for (int i = 0; i < SIMPLEUI_CONTEXT::AtlasArray.size(); i++) {
@@ -1683,6 +1680,7 @@ inline AtlasTexture LoadTextureOnAtlas(const Image& image, int sizeOfAtlas = DEF
 	}
 
 	for (int size = sizeOfAtlas; size <= MAX_TEXTURE_LIMIT; size *= 2) {
+		if (size < image.width or size < image.height) continue;
 		Atlas* atlas = new Atlas(size);
 		AtlasTexture t = atlas->add(image);
 		if (t.id) return t;
@@ -1703,6 +1701,7 @@ inline AtlasTexture LoadRenderTextureOnAtlas(int width, int height, int sizeOfAt
 	}
 
 	for (int size = sizeOfAtlas; size <= MAX_TEXTURE_LIMIT; size *= 2) {
+		if (size < width or size < height) continue;
 		Atlas* atlas = new Atlas(size);
 		if (!atlas->loaded) {
 			std::cout << RED_ANSI << "Atlas cannot be created with size " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
@@ -2155,6 +2154,8 @@ namespace Tasks {
 		std::function<void(void)> Callback{};
 
 		void Cancel() {
+			if (TimeLeft <= 0) return;
+
 			auto obj = find(ActiveTasks.begin(), ActiveTasks.end(), this);
 			if (obj != ActiveTasks.end()) {
 				ActiveTasks.erase(obj);
@@ -2191,6 +2192,12 @@ namespace SIMPLEUI_CONTEXT {
 	inline std::vector<IChangedSignal*> SignalsToDelete;
 }
 
+inline void IChangedSignal::Disconnect() {
+	if (deleted) return;
+	deleted = true;
+	SIMPLEUI_CONTEXT::SignalsToDelete.push_back(this);
+}
+
 template <typename T>
 class ChangedSignal : public IChangedSignal {
 public:
@@ -2216,12 +2223,6 @@ private:
 		delete LastValue;
 	}
 public:
-	void Disconnect() {
-		if (deleted) return;
-		deleted = true;
-		SIMPLEUI_CONTEXT::SignalsToDelete.push_back(this);
-	}
-
 	static ChangedSignal* New(T& p, std::function<void(void)> func) {
 		return new ChangedSignal(p, func);
 	}
@@ -2229,6 +2230,7 @@ public:
 
 template <typename T>
 class SafeChangedSignal : public IChangedSignal {
+	friend inline void SUI_RenderFrame(Instance*);
 public:
 	void Update() {
 		if (*SignalPTR != *LastValue) {
@@ -2259,19 +2261,6 @@ private:
 		delete LastValue;
 	}
 public:
-	void Disconnect() {
-		auto it = SIMPLEUI_CONTEXT::SafeActiveSignals.find(LinkedTo);
-		if (it != SIMPLEUI_CONTEXT::SafeActiveSignals.end()) {
-			auto z = find(it->second.begin(), it->second.end(), this);
-			if (z != it->second.end()) it->second.erase(z);
-
-			if (it->second.empty()) {
-				SIMPLEUI_CONTEXT::SafeActiveSignals.erase(it);
-			}
-		}
-		delete this;
-	}
-
 	static SafeChangedSignal* New(Instance* linked, T& p, std::function<void(void)> func) {
 		return new SafeChangedSignal(linked, p, func);
 	}
@@ -2298,12 +2287,6 @@ private:
 	}
 	~AtomicChangedSignal() { }
 public:
-	void Disconnect() {
-		auto z = find(SIMPLEUI_CONTEXT::ActiveSignals.begin(), SIMPLEUI_CONTEXT::ActiveSignals.end(), this);
-		if (z != SIMPLEUI_CONTEXT::ActiveSignals.end()) SIMPLEUI_CONTEXT::ActiveSignals.erase(z);
-		delete this;
-	}
-
 	static AtomicChangedSignal* New(std::atomic<T>& p, std::function<void(void)> func) {
 		return new AtomicChangedSignal(p, func);
 	}
@@ -2953,9 +2936,18 @@ protected:
 	std::vector<std::pair<long, Instance*>> childsAddedInFrame;
 	std::vector<std::pair<long, Instance*>> childsRemovedInFrame;
 
+	virtual void SameUpdate() {
+		childsAddedInFrame.clear();
+		childsRemovedInFrame.clear();
+	}
+
 	virtual void basicCloneOperation(Instance* copyfrom) {
+		this->Parent.This = this;
 		this->Parent.SetDirectly(nullptr);
 		this->Children.clear();
+
+		lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart - 1;
+
 		updateWhenWillBeVisible = true;
 		SIMPLEUI_CONTEXT::sceneDirty = true;
 
@@ -3092,11 +3084,11 @@ public:
 				func(this);
 			} else if (type == CHILD_ADDED) {
 				for (auto& [id, ptr] : childsAddedInFrame) {
-					func(this, ptr);
+					func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
 				}
 			} else if (type == CHILD_REMOVED) {
 				for (auto& [id, ptr] : childsRemovedInFrame) {
-					func(this, ptr);
+					func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
 				}
 			}
 		}
@@ -3109,6 +3101,8 @@ public:
 	virtual void Update(bool posOrSizeChanged) {
 		if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
 		lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+
+		SameUpdate();
 
 		if (updateChildrenZIndex) {
 			UpdateChildren(this);
@@ -3131,8 +3125,6 @@ public:
 	}
 
 	void Destroy() {
-		if (DestroyCalled) return;
-		DestroyCalled = true;
 		Delete(this);
 	}
 
@@ -3855,7 +3847,7 @@ protected:
 	size_t lastFrameUpdatedRealProps = 0;
 	bool posOrSizeChangedResult = false;
 
-	void SameUpdate() {
+	void SameUpdate() override {
 		if (Active != lastActive or lastZIndex != ZIndex) {
 			lastActive = Active;
 			lastZIndex = ZIndex;
@@ -4082,8 +4074,6 @@ protected:
 		AnchorPosition.parentalObj = this;
 		Size.parentalObj = this;
 		SizeOffset.parentalObj = this;
-
-		lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart - 1;
 	}
 
 	int ClipIndex = -1;
@@ -4258,9 +4248,6 @@ public:
 		if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
 		lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
 
-		EventHandler();
-		if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
-
 		if (lastVisible != Visible) {
 			SIMPLEUI_CONTEXT::sceneDirty = true;
 			lastVisible = Visible;
@@ -4270,6 +4257,9 @@ public:
 			if (posOrSizeChanged or posOrSizeChangedResult or Rotation != lastRotation) updateWhenWillBeVisible = true;
 			return;
 		}
+
+		EventHandler();
+		if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
 
 		SameUpdate();
 
@@ -4303,7 +4293,6 @@ public:
 
 			SIMPLEUI_CONTEXT::PushClip(clip);
 		}
-
 		for (int i = 0; i < Children.size(); i++) {
 			Instance* child = Children[i];
 			child->Update(tempRes);
@@ -4495,7 +4484,7 @@ class ScrollFrame : public Object2D {
 	std::unordered_map<long, std::vector<ScrollSector*>> SectorsOnObject;
 	std::unordered_map<long, std::array<int, 4>> SectorRectOnObject;
 
-	std::vector<Instance*> Tick;
+	std::vector<std::pair<long, Instance*>> Tick;
 	std::unordered_map<long, Instance*> isTick;
 public:
 	std::vector<ScrollSector*> sectorsOnView;
@@ -4506,7 +4495,7 @@ private:
 		UpdateSectors(child);
 
 		if (child->HasEvent(TICK)) {
-			Tick.push_back(child);
+			Tick.push_back({child->UniqueID, child});
 			isTick.insert({ child->UniqueID, child });
 		}
 	}
@@ -4533,7 +4522,7 @@ private:
 			Instance* ptr = it2->second;
 			isTick.erase(it2);
 			for (int i = 0; i < Tick.size(); i++) {
-				if (Tick[i] == ptr) {
+				if (Tick[i].second == ptr) {
 					Tick.erase(Tick.begin() + i);
 					break;
 				}
@@ -4755,11 +4744,11 @@ public:
 
 		if (hasTick and it == isTick.end()) {
 			isTick.insert({ child->UniqueID, child });
-			Tick.push_back(child);
+			Tick.push_back({child->UniqueID, child});
 		} else if (!hasTick and it != isTick.end()) {
 			isTick.erase(it);
 			for (int i = 0; i < Tick.size(); i++) {
-				if (Tick[i] == child) {
+				if (Tick[i].second == child) {
 					Tick.erase(Tick.begin() + i);
 					break;
 				}
@@ -4822,8 +4811,9 @@ public:
 				}
 			}
 
-			for (Instance* s : Tick) {
-				s->Update(tempRes);
+			for (auto& [id, ptr] : Tick) {
+				if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
+				ptr->Update(tempRes);
 			}
 
 			SIMPLEUI_CONTEXT::PopClip();
@@ -4923,6 +4913,7 @@ public:
 		}
 
 		for (auto& [id, ptr] : childsAddedInFrame) {
+			if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
 			SectorsAddChild(ptr);
 		}
 
@@ -7049,6 +7040,7 @@ inline void Instance::RemoveEvent(int id) {
 
 inline void Instance::SetParent(Instance* ptr) {
 	if (ptr == this or ptr == Parent) return;
+	if (ptr and (DestroyCalled or ptr->DestroyCalled)) return;
 	for (Instance* p = ptr; p; p = p->Parent) {
 		if (p == this) return;
 	}
@@ -7088,12 +7080,26 @@ inline void Instance::SetParent(Instance* ptr) {
 	}
 }
 
+namespace SIMPLEUI_CONTEXT {
+	inline void CollectDeadObjects() {
+		for (int i = 0; i < WillDelete.size(); i++) {
+			delete WillDelete[i];
+		}
+
+		WillDelete.clear();
+	}
+}
+
 inline void Delete(Instance* ptr) {
 	if (!ptr) return;
 	if (ptr == GetRoot()) {
 		std::cout << YELLOW_ANSI << "Root object has resistance from deleting" << DEFAULT_ANSI << std::endl;
 		return;
 	}
+	if (ptr->DestroyCalled) return;
+	ptr->DestroyCalled = true;
+
+	SIMPLEUI_CONTEXT::deletedObjectsByID[ptr->UniqueID] = 1;
 
 	SIMPLEUI_CONTEXT::sceneDirty = true;
 
@@ -7115,8 +7121,6 @@ inline void Delete(Instance* ptr) {
 		SIMPLEUI_CONTEXT::SafeActiveSignals.erase(ptr);
 	}
 
-	SIMPLEUI_CONTEXT::deletedObjectsByID[ptr->UniqueID] = 1;
-
 	ptr->SetParent(nullptr);
 	ptr->DeleteAllChildren();
 
@@ -7136,9 +7140,10 @@ inline void Instance::DeleteAllChildren() {
 	}
 
 	for (int i = 0; i < Children.size(); i++) {
-		Children[i]->DontSeekParent = true;
-		childsRemovedInFrame.push_back({ Children[i]->UniqueID, Children[i] });
-		Delete(Children[i]);
+		Instance* c = Children[i];
+		if (!c->DestroyCalled) c->DontSeekParent = true;
+		childsRemovedInFrame.push_back({ c->UniqueID, c });
+		Delete(c);
 	}
 
 	Children.clear();
@@ -7269,13 +7274,13 @@ inline void Object2D::EventHandler() {
 				break;
 			} case CHILD_ADDED: {
 				for (auto& [id, ptr] : childsAddedInFrame) {
-					func(this, ptr);
+					func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
 				}
 				
 				break;
 			} case CHILD_REMOVED: {
 				for (auto& [id, ptr] : childsRemovedInFrame) {
-					func(this, ptr);
+					func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
 				}
 				break;
 			} case TEXT_CHANGED: {
@@ -8412,6 +8417,25 @@ inline void SUI_RenderFrame(Instance* StartInstance) {
 	SIMPLEUI_CONTEXT::EventToRemove.clear();
 
 	for (IChangedSignal* s : SIMPLEUI_CONTEXT::SignalsToDelete) {
+		SafeChangedSignal<int>* sig = dynamic_cast<SafeChangedSignal<int>*>(s);
+
+		if (sig) {
+			auto it = SIMPLEUI_CONTEXT::SafeActiveSignals.find(sig->LinkedTo);
+			if (it != SIMPLEUI_CONTEXT::SafeActiveSignals.end()) {
+				for (int i = 0; i < it->second.size(); i++) {
+					if (it->second[i] == s) {
+						it->second.erase(it->second.begin()+i);
+						
+						if (it->second.empty()) {
+							SIMPLEUI_CONTEXT::SafeActiveSignals.erase(it);
+						}
+						
+						break;
+					}
+				}
+			}
+		}
+
 		auto z = find(SIMPLEUI_CONTEXT::ActiveSignals.begin(), SIMPLEUI_CONTEXT::ActiveSignals.end(), s);
 		if (z != SIMPLEUI_CONTEXT::ActiveSignals.end()) SIMPLEUI_CONTEXT::ActiveSignals.erase(z);
 		delete s;
@@ -8427,6 +8451,8 @@ inline void SUI_CleanUp() {
 	if (GetRoot()) {
 		GetRoot()->DeleteAllChildren();
 	}
+
+	SIMPLEUI_CONTEXT::CollectDeadObjects();
 
 	for (auto& pair : SIMPLEUI_CONTEXT::loadedImages) {
 		SIMPLEUI_CORE::UnloadImage(pair.second.first);
@@ -8447,6 +8473,7 @@ inline void SUI_CleanUp() {
 	SIMPLEUI_CONTEXT::Gradients.clear();
 
 	FT_TextManagement::Fonts.clear();
+	FT_TextManagement::GlyphAtlas = nullptr;
 
 	if (glIsProgram(SIMPLEUI_CONTEXT::RectangleRoundnessShader)) UnloadShader(SIMPLEUI_CONTEXT::RectangleRoundnessShader);
 

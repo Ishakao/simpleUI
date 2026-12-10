@@ -18,6 +18,8 @@ else()
     set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
 endif()
 
+option(EXCLUDE_SIMPLEUI_EXTENSION "Include simpleUI extension to project" ON)
+
 set(HB_TAG "11.2.1" CACHE STRING "")
 set(SDL_TAG "release-3.2.22" CACHE STRING "")
 set(GLFW_TAG "3.4" CACHE STRING "")
@@ -111,16 +113,35 @@ endif()
 if(ANDROID)
     add_library(main SHARED
         examples/01_basics_and_animations.cpp
-        include/SUIutils.cpp
+        src/simpleUI.cpp
+        src/SUIcore.cpp
     )
+
+    if (NOT EXCLUDE_SIMPLEUI_EXTENSION)
+        add_library(SIMPLEUI_TEST PRIVATE
+            src/SUIextension.cpp
+        )
+    endif()
     set(SUI_TARGET main)
 else()
     add_executable(SIMPLEUI_TEST
+        #WIN32
         examples/01_basics_and_animations.cpp
-        #src/test1.cpp
-        include/SUIutils.cpp
+        src/simpleUI.cpp
+        src/SUIcore.cpp
     )
+
+    if (NOT EXCLUDE_SIMPLEUI_EXTENSION)
+        target_sources(SIMPLEUI_TEST PRIVATE
+            src/SUIextension.cpp
+        )
+    endif()
+
     set(SUI_TARGET SIMPLEUI_TEST)
+endif()
+
+if (EXCLUDE_SIMPLEUI_EXTENSION)
+        target_compile_definitions(${SUI_TARGET} PRIVATE EXCLUDE_SIMPLEUI_EXTENSION)
 endif()
 
 sui_find(SUI_SDL3 SDL3-static SDL3)

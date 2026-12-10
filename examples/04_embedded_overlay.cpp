@@ -1,5 +1,7 @@
-#define SIMPLEUI_IMPLEMENTATION
-#include "simpleUI.h"
+#include <simpleUI.h>
+
+using SIMPLEUI_CORE::Color;
+using SIMPLEUI_CORE::Vector2;
 
 static GLuint compileHostShader(GLenum type, const char* src) {
     GLuint s = glCreateShader(type);

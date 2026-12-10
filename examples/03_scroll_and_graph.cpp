@@ -1,5 +1,7 @@
-#define SIMPLEUI_IMPLEMENTATION
 #include "simpleUI.h"
+
+using SIMPLEUI_CORE::Color;
+using SIMPLEUI_CORE::Vector2;
 
 int main() {
     SIMPLEUI_CONTEXT::ChangeWindowColor(Color{ 16, 18, 22, 255 });

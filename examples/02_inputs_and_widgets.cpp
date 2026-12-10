@@ -1,5 +1,7 @@
-#define SIMPLEUI_IMPLEMENTATION
-#include "simpleUI.h"
+#include <simpleUI.h>
+
+using SIMPLEUI_CORE::Color;
+using SIMPLEUI_CORE::Vector2;
 
 int main() {
     SIMPLEUI_CONTEXT::ChangeWindowColor(Color{ 16, 18, 22, 255 });
@@ -87,7 +89,7 @@ int main() {
         passBox->HideText = visible ? '\0' : '*';
     });
 
-    makeLabel(panel, "Multiline notes (Enter + scroll)", 28.0f, 208.0f, 332.0f);
+    TextLabel* l = makeLabel(panel, "Multiline notes (Enter + scroll)", 28.0f, 208.0f, 332.0f);
     TextBox* notes = TextBox::New(panel);
     notes->Name = "NotesBox";
     notes->PositionOffset = Vector2{ 28.0f, 238.0f };
@@ -97,7 +99,7 @@ int main() {
     notes->BorderColor = Color{ 60, 68, 88, 255 };
     notes->Roundness = 0.08f;
     notes->Type = TEXTBOX_VIEWPORTED_XY;
-    notes->VPScrollSpeed = 72;
+    notes->VPScrollSpeed = 150;
     notes->VPScrollEnabled = true;
     notes->VPAnimated = true;
     notes->TextColor = Color{ 225, 230, 240, 255 };
@@ -107,6 +109,11 @@ int main() {
     notes->TextAnchor = TextAnchorEnum::NW;
     notes->TextSize = 19;
     notes->EnterInputCondition = TEXTBOX_NEXTLINE_ENTER;
+
+    notes->AddEvent(TEXT_CHANGED, [l, notes](Instance* th){
+        l->Text = "Multiline notes (Enter + scroll)";
+        l->Text += std::to_string(notes->Text.size());
+    });
 
     makeLabel(panel, "Accent color (Radio)", 400.0f, 24.0f, 300.0f);
 

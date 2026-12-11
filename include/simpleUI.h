@@ -155,7 +155,7 @@ class LineEx;
 class Atlas;
 
 void FlushRectanglesBatch();
-void updateObject2DVector(Object2D*);
+void UpdateObject2DVector(Object2D*);
 
 enum SUI_EEC {
 	EEC_DEFAULT = 0,			 // Entered if current object is highest by ZIndex on mouse
@@ -326,7 +326,7 @@ struct SpecialVector2 {
 				n = new_val;
 				SpecialVector2* owner = getOwner();
 				if (owner->alarmWhenChanged and owner->parentalObj) {
-					updateObject2DVector(owner->parentalObj);
+					UpdateObject2DVector(owner->parentalObj);
 				}
 			}
 			return *this;
@@ -354,35 +354,13 @@ struct SpecialVector2 {
 	num_y y;
 
 	SpecialVector2() = default;
-	SpecialVector2(float x_val, float y_val, Object2D* parental = nullptr) : parentalObj(parental), x(x_val), y(y_val) {}
-	SpecialVector2(const SIMPLEUI_CORE::Vector2& other) : x(other.x), y(other.y) {}
-	SpecialVector2(const SpecialVector2& other) : x(other.x.n), y(other.y.n) {}
+	SpecialVector2(float x_val, float y_val, Object2D* parental = nullptr);
+	SpecialVector2(const SIMPLEUI_CORE::Vector2& other);
+	SpecialVector2(const SpecialVector2& other);
 
-	operator SIMPLEUI_CORE::Vector2() const {
-		return { x.n, y.n };
-	}
-
-	SpecialVector2& operator=(const SpecialVector2& other) {
-		if (alarmWhenChanged and (x.n != other.x.n or y.n != other.y.n)) {
-			alarmWhenChanged = false;
-			x = other.x;
-			y = other.y;
-			alarmWhenChanged = true;
-
-			if (parentalObj) {
-				updateObject2DVector(parentalObj);
-			}
-		} else {
-			x.n = other.x.n;
-			y.n = other.y.n;
-		}
-
-		return *this;
-	}
-
-	bool operator==(const SpecialVector2& other) const {
-		return other.x.n == x.n and other.y.n == y.n;
-	}
+	operator SIMPLEUI_CORE::Vector2() const;
+	SpecialVector2& operator=(const SpecialVector2& other);
+	bool operator==(const SpecialVector2& other) const;
 };
 
 static_assert(std::is_standard_layout_v<SpecialVector2>);
@@ -403,10 +381,19 @@ public:
 class GradientData;
 
 namespace SIMPLEUI_CONTEXT {
+	inline float DeltaTime = 0;
+	inline bool ALLOW_DEBUG = false;
+	inline bool ALLOW_FPS = false;
+	inline TextBox* FocusedTextBox = nullptr;
+	inline Object2D* HigherObject = nullptr;
+	inline Object2D* PreviousHigherObject = nullptr;
+	inline std::vector<IChangedSignal*> ActiveSignals;
+	inline std::unordered_map<Instance*, std::vector<IChangedSignal*>> SafeActiveSignals;
+	inline std::vector<Instance*> WillDelete; // Objects which will be deleted after drawing current frame
+
 	inline int winWidth = 0;
 	inline int winHeight = 0;
 	inline int defaultSpacing = 0;
-	inline float DeltaTime = 0;
 	inline SIMPLEUI_CORE::Vector2 changeWindowSize = { 0,0 };
 	inline bool changeWindowSizeB = false;
 	inline bool windowSizeChanged = false;
@@ -416,16 +403,14 @@ namespace SIMPLEUI_CONTEXT {
 	inline bool mouseOnWindow;
 	inline constexpr const char* BASIC_FONT_NAME = "InterRegular";
 	inline constexpr const char* DEBUG_MENU_FONT_NAME = "RobotoMono";
-	inline std::unordered_map<int, SIMPLEUI_CORE::Shader> Shaders;
-	inline bool UpdateStaticShader = true;
-	inline int ShadersCur = 0;
+	inline std::unordered_map<int, SIMPLEUI_CORE::Shader> shaders;
+	inline bool updateStaticShader = true;
+	inline int shadersCur = 0;
 	inline long long currentUniqueObjectID = 0;
 	inline bool sceneDirty = false; // true in frame where any object hierarchy, size or position changed
 	inline bool changedParentThisFrame = false;
 	
 	inline SIMPLEUI_CORE::Vector2 windowMinimalSize = { 0,0 };
-	inline bool ALLOW_DEBUG = false;
-	inline bool ALLOW_FPS = false;
 
 	#ifdef GLES30
 		#define SUI_GLSL_HEADER "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
@@ -434,7 +419,7 @@ namespace SIMPLEUI_CONTEXT {
 	#endif
 
 	#ifdef GLES30
-		inline const char* RectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
+		inline const char* rectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
 			layout(location = 0) in vec2 corner;
 			layout(location = 1) in vec4 iGradUV;
 			layout(location = 2) in vec2 iGradParams;
@@ -503,7 +488,7 @@ namespace SIMPLEUI_CONTEXT {
 			}
 		)";
 
-		inline const char* RectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
+		inline const char* rectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
 			in vec2 fragLocal;
 			in vec2 fragUV;
 			in vec4 fragColor;
@@ -601,7 +586,7 @@ namespace SIMPLEUI_CONTEXT {
 			}
 		)";
 	#else
-		inline const char* RectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
+		inline const char* rectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
 			layout(location = 0) in vec2 corner;
 			layout(location = 1) in vec4 iGradUV;
 			layout(location = 2) in vec2 iGradParams;
@@ -670,7 +655,7 @@ namespace SIMPLEUI_CONTEXT {
 			}
 		)";
 
-		inline const char* RectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
+		inline const char* rectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
 			layout(location = 0) in vec2 fragLocal;
 			layout(location = 1) in vec2 fragUV;
 			layout(location = 2) in vec4 fragColor;
@@ -769,38 +754,27 @@ namespace SIMPLEUI_CONTEXT {
 		)";
 	#endif
 
-	inline int RectangleRoundnessShader = -1;
-	inline int CurrentCustomShader = -1;
-	inline std::vector<RoundRectData> CurrentRectanglesBatch;
+	inline int rectangleRoundnessShader = -1;
+	inline int currentCustomShader = -1;
 
-	inline std::mutex ImagesLoadingMtx;
+	inline std::mutex imagesLoadingMtx;
 	inline std::unordered_map<std::string, std::pair<SIMPLEUI_CORE::Image, AtlasTexture>> loadedImages;
 	inline std::unordered_map<std::string, SIMPLEUI_CORE::Image> pendingImages;
 
 	inline size_t framesSinceStart = 0;
-
-	inline TextBox* FocusedTextBox = nullptr;
-	inline Object2D* PreviousHigherObject = nullptr;
-	inline Object2D* higherObject = nullptr;
-
 	inline std::vector<uint8_t> deletedObjectsByID;
 
 	inline std::vector<Atlas*> AtlasArray;
-	inline size_t AtlasTextureId = 1;
-	inline SIMPLEUI_CORE::RenderTexture AtlasScratch{};
-	inline unsigned int CurrentBatchTexture = 0;
+	inline size_t atlasTextureId = 1;
+	inline SIMPLEUI_CORE::RenderTexture atlasScratch{};
+	inline unsigned int currentBatchTexture = 0;
 
-	inline std::vector<TextLabel*> TextLabelsToUpdateTexture;
+	inline std::vector<TextLabel*> textLabelsToUpdateTexture;
 
-	inline SIMPLEUI_CORE::Color WindowColor = { 255,255,255,255 };
+	inline SIMPLEUI_CORE::Color windowColor = { 255,255,255,255 };
 
 	inline std::vector<std::tuple<std::string, std::string, int>> queuedFonts;
 	inline std::vector<std::tuple<std::string, std::vector<std::string>, int>> queuedFontsV;
-
-	inline std::vector<IChangedSignal*> ActiveSignals;
-	inline std::unordered_map<Instance*, std::vector<IChangedSignal*>> SafeActiveSignals;
-
-	inline std::vector<Instance*> WillDelete;
 
 	void CollectDeadObjects();
 
@@ -829,9 +803,9 @@ namespace SIMPLEUI_CONTEXT {
 	void SetMinimalWindowSize(int newX, int newY);
 	void ChangeWindowColor(SIMPLEUI_CORE::Color c);
 
-	inline int GradientsCurrentID = 0;
-	inline GLuint CurrentBatchGradientAtlas = 0;
-	inline std::unordered_map<int, GradientData*> Gradients;
+	inline int gradientsCurrentID = 0;
+	inline GLuint currentBatchGradientAtlas = 0;
+	inline std::unordered_map<int, GradientData*> gradients;
 }
 
 void DrawRoundRectBatch(const RoundRectData&);
@@ -1058,12 +1032,12 @@ class GradientData {
 	GradientData(const std::vector<std::pair<float, float>>& keysT);
 	GradientData(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC, const std::vector<std::pair<float, float>>& keysT);
 
-	static SIMPLEUI_CORE::Color lerpColor(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& k, float t);
-	static float lerpAlpha(const std::vector<std::pair<float, float>>& k, float t);
-	std::vector<SIMPLEUI_CORE::Color> buildPixels() const;
-	void updateTexture();
+	static SIMPLEUI_CORE::Color LerpColor(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& k, float t);
+	static float LerpAlpha(const std::vector<std::pair<float, float>>& k, float t);
+	std::vector<SIMPLEUI_CORE::Color> BuildPixels() const;
+	void UpdateTexture();
 public:
-	const AtlasTexture& texture();
+	const AtlasTexture& Texture();
 };
 
 void ChangeGradientColors(int id, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC);
@@ -1075,7 +1049,6 @@ int CreateGradient(
 );
 
 void DestroyGradient(int id);
-SIMPLEUI_CORE::Color mulColor(SIMPLEUI_CORE::Color other, float t);
 float FloatLerp(float a, float b, float t);
 
 class SUI_Text {
@@ -1206,7 +1179,7 @@ namespace Animate {
 		Out,
 	};
 
-	float getTime(Function f, Ease e, float t);
+	float GetTime(Function f, Ease e, float t);
 
 	class Animation;
 	inline std::unordered_map<void*, Animation*> ActiveAnimations;
@@ -1348,11 +1321,11 @@ namespace Animate {
 	void UpdateAnimations(float t);
 };
 
-SIMPLEUI_CORE::Vector2 getTextOffset(TextAnchorEnum anchor);
-SIMPLEUI_CORE::Vector3 getTextCFrame(const char* text, FT_TextManagement::FT_Font& font, 
+SIMPLEUI_CORE::Vector2 GetTextOffset(TextAnchorEnum anchor);
+SIMPLEUI_CORE::Vector3 GetTextCFrame(const char* text, FT_TextManagement::FT_Font& font, 
 	SIMPLEUI_CORE::Rectangle rec, TextAnchorEnum anchor, int maxTextSize, int Spacing);
 
-Instance* getAncestorWhichParentIsScrollFrame(Instance* ptr);
+Instance* GetAncestorWhichParentIsScrollFrame(Instance* ptr);
 void Delete(Instance* ptr);
 void UpdateChildren(Instance*);
 
@@ -1492,7 +1465,7 @@ class Instance {
 	friend class ScrollFrame;
 	friend void Delete(Instance* ptr);
 	friend void SIMPLEUI_CONTEXT::CollectDeadObjects();
-	friend Instance* getAncestorWhichParentIsScrollFrame(Instance*);
+	friend Instance* GetAncestorWhichParentIsScrollFrame(Instance*);
 protected:
 	size_t lastUpdateFrame = 0;
 	bool DontSeekParent = false;
@@ -1513,11 +1486,11 @@ protected:
 public:
 	std::string Name = "Instance";
 protected:
-	std::vector<std::pair<long, Instance*>> childsAddedInFrame;
-	std::vector<std::pair<long, Instance*>> childsRemovedInFrame;
+	std::vector<std::pair<long, Instance*>> childrenAddedInFrame;
+	std::vector<std::pair<long, Instance*>> childrenRemovedInFrame;
 
 	virtual void SameUpdate();
-	virtual void basicCloneOperation(Instance* copyfrom);
+	virtual void BasicCloneOperation(Instance* copyfrom);
 	Instance(bool a);
 	Instance(Instance* p);
 	Instance() = delete;
@@ -1548,7 +1521,7 @@ void UpdateChildren(Instance* parent);
 
 // Create or get root object. It always a default Instance named "Root"
 Instance* GetRoot();
-Instance* getAncestorWhichParentIsScrollFrame(Instance* ptr);
+Instance* GetAncestorWhichParentIsScrollFrame(Instance* ptr);
 bool Is2DInheritor(InstanceType type);
 bool Is2DInheritor(Instance* obj);
 
@@ -1566,7 +1539,7 @@ public:
 
 	StringValue* Clone() const {
 		StringValue* i = new StringValue(*this);
-		i->basicCloneOperation(const_cast<StringValue*>(this));
+		i->BasicCloneOperation(const_cast<StringValue*>(this));
 
 		return i;
 	}
@@ -1591,7 +1564,7 @@ public:
 
 	ObjectValue* Clone() const {
 		ObjectValue* i = new ObjectValue(*this);
-		i->basicCloneOperation(const_cast<ObjectValue*>(this));
+		i->BasicCloneOperation(const_cast<ObjectValue*>(this));
 
 		return i;
 	}
@@ -1617,7 +1590,7 @@ public:
 
 	AddressValue* Clone() const {
 		AddressValue* i = new AddressValue(*this);
-		i->basicCloneOperation(const_cast<AddressValue*>(this));
+		i->BasicCloneOperation(const_cast<AddressValue*>(this));
 
 		return i;
 	}
@@ -1642,7 +1615,7 @@ public:
 
 	BoolValue* Clone() const {
 		BoolValue* i = new BoolValue(*this);
-		i->basicCloneOperation(const_cast<BoolValue*>(this));
+		i->BasicCloneOperation(const_cast<BoolValue*>(this));
 
 		return i;
 	}
@@ -1667,7 +1640,7 @@ public:
 
 	IntValue* Clone() const {
 		IntValue* i = new IntValue(*this);
-		i->basicCloneOperation(const_cast<IntValue*>(this));
+		i->BasicCloneOperation(const_cast<IntValue*>(this));
 
 		return i;
 	}
@@ -1692,7 +1665,7 @@ public:
 
 	FloatValue* Clone() const {
 		FloatValue* i = new FloatValue(*this);
-		i->basicCloneOperation(const_cast<FloatValue*>(this));
+		i->BasicCloneOperation(const_cast<FloatValue*>(this));
 
 		return i;
 	}
@@ -1717,7 +1690,7 @@ public:
 
 	Vector2Value* Clone() const {
 		Vector2Value* i = new Vector2Value(*this);
-		i->basicCloneOperation(const_cast<Vector2Value*>(this));
+		i->BasicCloneOperation(const_cast<Vector2Value*>(this));
 
 		return i;
 	}
@@ -1742,7 +1715,7 @@ public:
 
 	ColorValue* Clone() const {
 		ColorValue* i = new ColorValue(*this);
-		i->basicCloneOperation(const_cast<ColorValue*>(this));
+		i->BasicCloneOperation(const_cast<ColorValue*>(this));
 
 		return i;
 	}
@@ -1765,7 +1738,7 @@ protected:
 public:
 	Folder* Clone() const {
 		Folder* i = new Folder(*this);
-		i->basicCloneOperation(const_cast<Folder*>(this));
+		i->BasicCloneOperation(const_cast<Folder*>(this));
 
 		return i;
 	}
@@ -1775,10 +1748,6 @@ public:
 		return i;
 	}
 };
-
-SIMPLEUI_CORE::Vector2 getCanvasRealPos(Object2D*);
-SIMPLEUI_CORE::Vector2 getObject2DRS(Instance*);
-SIMPLEUI_CORE::Vector2 getObject2DRP(Instance*);
 
 struct RectInstance {
 	float x, y, w, h;
@@ -1836,6 +1805,7 @@ namespace RectGPU {
 
 void DrawRoundRectBatch(const RoundRectData& r);
 void FlushRectanglesBatch();
+SIMPLEUI_CORE::Vector2 GetCanvasRealPos(Object2D*);
 
 class Object2D : public Instance {
 	friend void DrawFrame(Instance*);
@@ -1856,14 +1826,14 @@ protected:
 	bool posOrSizeChangedResult = false;
 
 	void SameUpdate() override;
-	void updateRealObject2Dsize();
-	void updateRealObject2Dposition();
+	void UpdateRealObject2Dsize();
+	void UpdateRealObject2Dposition();
 
 	bool EECenterAllowed();
 
 	void EventHandler() override;
 	void PosOrSizeChanged();
-	void updateAncestorWhichParentIsScroll();
+	void UpdateAncestorWhichParentIsScroll();
 
 	// Updating parent pointer in SpecialVector2 (after cloning)
 	void UpdateAllVectorPointers();
@@ -1915,7 +1885,7 @@ public:
 
 	bool MouseEntered = false; // works with MOUSE_ENTER MOUSE_LEAVE events only
 
-	int BackgroundShape = 0; // 0 default builtin shape. change it to use your shapes (describe custom shape in SIMPLEUI_CONTEXT::RectangleRoundnessShaderFragmentBytes on ~450 line in simpleUI.h)
+	int BackgroundShape = 0; // 0 default builtin shape. change it to use your shapes (describe custom shape in SIMPLEUI_CONTEXT::rectangleRoundnessShaderFragmentBytes on ~450 and ~650 lines in simpleUI.h)
 
 	int BackgroundGradientIndex = -1; // Index of GradientData which contains color and transparency sequences
 	int BackgroundGradientRotation = 0;
@@ -1954,7 +1924,7 @@ class LineEx : public Instance { // it cannot contain Object2D inheritors inside
 			};
 
 			if (obj->Class == SCROLLFRAME) {
-				SIMPLEUI_CORE::Vector2 CanvasPosition = getCanvasRealPos(obj);
+				SIMPLEUI_CORE::Vector2 CanvasPosition = GetCanvasRealPos(obj);
 
 				pos1.x = parentPos.x + (pos1.x - CanvasPosition.x);
 				pos1.y = parentPos.y + (pos1.y - CanvasPosition.y);
@@ -2014,7 +1984,7 @@ public:
 	LineEx* Clone() const override {
 		LineEx* i = new LineEx(*this);
 
-		i->basicCloneOperation(const_cast<LineEx*>(this));
+		i->BasicCloneOperation(const_cast<LineEx*>(this));
 
 		return i;
 	}
@@ -2039,7 +2009,7 @@ class ScrollFrame : public Object2D {
 		bool needSort = false;
 	};
 
-	void sortSector(ScrollSector* s);
+	void SortSector(ScrollSector* s);
 
 	std::unordered_map<int, std::unordered_map<int, ScrollSector*>> Grid;
 	std::unordered_map<long, std::vector<ScrollSector*>> SectorsOnObject;
@@ -2052,9 +2022,9 @@ public:
 private:
 	void SectorsAddChild(Instance* child);
 	void SectorsRemoveChild(long childID);
-	static void accumulateBounds(Instance* obj, float px, float py, float pw, float ph, float& minX, float& minY, float& maxX, float& maxY);
-	bool getSectorRect(Instance* generalObj, std::array<int, 4>& out) const;
-	void addObjToSector(Instance* obj, int x, int y);
+	static void AccumulateBounds(Instance* obj, float px, float py, float pw, float ph, float& minX, float& minY, float& maxX, float& maxY);
+	bool GetSectorRect(Instance* generalObj, std::array<int, 4>& out) const;
+	void AddObjToSector(Instance* obj, int x, int y);
 private:
 	SIMPLEUI_CORE::Vector2 lastFullSize{};
 	SIMPLEUI_CORE::Vector2 lastCanvasFullPosition{};
@@ -2062,9 +2032,9 @@ private:
 	bool lastVisible = false;
 	bool sectorsDirty = false;
 
-	void checkAndUpdateCurrentSectors(bool force = false);
+	void CheckAndUpdateCurrentSectors(bool force = false);
 	std::vector<std::pair<long, Instance*>> toUpdateSectors;
-	void secUpd(Instance* child);
+	void SecUpd(Instance* child);
 protected:
 	ScrollFrame(bool a);
 	ScrollFrame(Instance* p);
@@ -2277,9 +2247,9 @@ public:
 	TextBoxType Type = TextBoxType::TEXTBOX_RESIZING;
 
 	void Draw() override;
-	void inputHandler();
+	void InputHandler();
 	void Update(bool posOrSizeChanged) override;
-	size_t size();
+	size_t Size(); // returns quantity of symbols (not byte size, a symbol size)
 	TextBox* Clone() const override;
 	static TextBox* New(Instance* parent = nullptr);
 };
@@ -2376,13 +2346,14 @@ namespace SIMPLEUI_DEBUG {
 	inline constexpr double msFlushInterval = 0.1;
 	inline constexpr size_t msMaxPoints = 1000;
 
-	void toggleFPS();
+	void ToggleDebug();
+	void ToggleFrameTimeGraph();
+	void ToggleFPS();
+	void Print(const std::string& text);
+
 	void updateGraph();
-	void toggleFrameTimeGraph();
-	void print(const std::string& text);
 	int getCurrentMaxFPS();
 	void initDebug();
-	void toggleDebug();
 
 	inline int typeFPS[4]{
 		60,

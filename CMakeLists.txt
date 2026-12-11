@@ -143,7 +143,7 @@ endfunction()
 
 if(ANDROID)
     add_library(main SHARED
-        examples/05_pretty_scene.cpp
+        examples/01_basics_and_animations.cpp
         src/simpleUI.cpp
         src/SUIcore.cpp
     )
@@ -154,7 +154,7 @@ if(ANDROID)
     set(SUI_TARGET main)
 else()
     add_executable(SIMPLEUI_TEST
-        examples/05_pretty_scene.cpp
+        examples/01_basics_and_animations.cpp
         src/simpleUI.cpp
         src/SUIcore.cpp
     )

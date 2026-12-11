@@ -139,7 +139,7 @@ void GraphBuilder::updateLeftLabelTexture(
     }
 
     FT_TextManagement::FT_Font& font = getFont(FontFaceIndex);
-    textParams = getTextCFrame(str.c_str(), font, { 0.0f, 0.0f, leftSize.x, leftSize.y }, anchor, -1, 0);
+    textParams = GetTextCFrame(str.c_str(), font, { 0.0f, 0.0f, leftSize.x, leftSize.y }, anchor, -1, 0);
     SIMPLEUI_CORE::Vector2 measured = FT_TextManagement::MeasureTextEx(font, str.c_str(), textParams.z, 0);
     if (measured.x <= 0.0f or measured.y <= 0.0f) {
         texSize = { 0.0f, 0.0f };
@@ -514,7 +514,7 @@ GraphBuilder* GraphBuilder::Clone() const {
         i->sequences.insert({ _, new GraphSequence(*seq) });
     }
 
-    i->basicCloneOperation(const_cast<GraphBuilder*>(this));
+    i->BasicCloneOperation(const_cast<GraphBuilder*>(this));
 
     return i;
 }
@@ -661,8 +661,8 @@ void ToggleSwitcher::Update(bool posOrSizeChanged) {
     }
 
     if (posOrSizeChanged or posOrSizeChangedResult or updateWhenWillBeVisible or Rotation != lastRotation) {
-        updateRealObject2Dsize();
-        updateRealObject2Dposition();
+        UpdateRealObject2Dsize();
+        UpdateRealObject2Dposition();
         lastFrameUpdatedRealProps = SIMPLEUI_CONTEXT::framesSinceStart;
     }
 
@@ -699,7 +699,7 @@ ToggleSwitcher* ToggleSwitcher::Clone() const {
     i->UpdateAllVectorPointers();
     i->posOrSizeChangedResult = true;
 
-    i->basicCloneOperation(const_cast<ToggleSwitcher*>(this));
+    i->BasicCloneOperation(const_cast<ToggleSwitcher*>(this));
 
     return i;
 }
@@ -804,7 +804,7 @@ void CheckBox::RedrawText(button& but, SIMPLEUI_CORE::Vector2 targetSize) {
     }
 
     FT_TextManagement::FT_Font& font = getFont(getFontIndex(but.FontFace));
-    SIMPLEUI_CORE::Vector3 textParams = getTextCFrame(but.Text.c_str(), font, { 0.0f, 0.0f, targetSize.x, targetSize.y }, TextAnchorEnum::W, -1, 0);
+    SIMPLEUI_CORE::Vector3 textParams = GetTextCFrame(but.Text.c_str(), font, { 0.0f, 0.0f, targetSize.x, targetSize.y }, TextAnchorEnum::W, -1, 0);
     SIMPLEUI_CORE::Vector2 measured = FT_TextManagement::MeasureTextEx(font, but.Text.c_str(), textParams.z, 0);
 
     if (measured.x <= 0.0f or measured.y <= 0.0f) {
@@ -1089,8 +1089,8 @@ void CheckBox::Update(bool posOrSizeChanged) {
     }
 
     if (posOrSizeChanged or posOrSizeChangedResult or updateWhenWillBeVisible or Rotation != lastRotation) {
-        updateRealObject2Dsize();
-        updateRealObject2Dposition();
+        UpdateRealObject2Dsize();
+        UpdateRealObject2Dposition();
         lastFrameUpdatedRealProps = SIMPLEUI_CONTEXT::framesSinceStart;
     }
 
@@ -1127,7 +1127,7 @@ CheckBox* CheckBox::Clone() const {
     i->UpdateAllVectorPointers();
     i->posOrSizeChangedResult = true;
 
-    i->basicCloneOperation(const_cast<CheckBox*>(this));
+    i->BasicCloneOperation(const_cast<CheckBox*>(this));
 
     for (button& but : i->buttons) {
         but.tex = {}; but.textSize = {};

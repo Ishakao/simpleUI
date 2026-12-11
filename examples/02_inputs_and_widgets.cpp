@@ -39,7 +39,7 @@ int main() {
     TextBox* userBox = TextBox::New(panel);
     userBox->Name = "UsernameBox";
     userBox->PositionOffset = Vector2{ 28.0f, 54.0f };
-    userBox->SizeOffset = Vector2{ 332.0f, 40.0f };
+    userBoxOffset = Vector2{ 332.0f, 40.0f };
     userBox->BackgroundColor = Color{ 18, 20, 27, 255 };
     userBox->BorderThickness = 1;
     userBox->BorderColor = Color{ 60, 68, 88, 255 };
@@ -54,7 +54,7 @@ int main() {
     userBox->EnterInputCondition = TEXTBOX_NEXTLINE_NOT_ALLOWED;
     userBox->AddEvent(TEXT_CHANGED, [charCount](Instance* self) {
         TextBox* tb = static_cast<TextBox*>(self);
-        size_t len = tb->size() > 0 ? tb->size() - 1 : 0;
+        size_t len = tb->Size() > 0 ? tb->Size() - 1 : 0;
         charCount->Text = std::to_string(len) + " / 20";
     });
 

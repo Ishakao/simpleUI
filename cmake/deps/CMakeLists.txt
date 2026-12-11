@@ -40,19 +40,6 @@ else()
     endif()
 endif()
 
-if(NOT ANDROID_ABI)
-    ExternalProject_Add(glfw
-        GIT_REPOSITORY https://github.com/glfw/glfw.git
-        GIT_TAG ${GLFW_TAG}
-        GIT_SHALLOW ON
-        CMAKE_ARGS ${COMMON_ARGS}
-            -DBUILD_SHARED_LIBS=OFF
-            -DGLFW_BUILD_EXAMPLES=OFF
-            -DGLFW_BUILD_TESTS=OFF
-            -DGLFW_BUILD_DOCS=OFF
-    )
-endif()
-
 ExternalProject_Add(sdl3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
     GIT_TAG ${SDL_TAG}
@@ -62,6 +49,19 @@ ExternalProject_Add(sdl3
         -DSDL_STATIC=ON
         -DSDL_TESTS=OFF
         -DSDL_EXAMPLES=OFF
+        -DSDL_TEST_LIBRARY=OFF
+        -DSDL_AUDIO=OFF
+        -DSDL_GPU=OFF
+        -DSDL_RENDER=OFF
+        -DSDL_CAMERA=OFF
+        -DSDL_JOYSTICK=OFF
+        -DSDL_HAPTIC=OFF
+        -DSDL_HIDAPI=OFF
+        -DSDL_SENSOR=OFF
+        -DSDL_POWER=OFF
+        -DSDL_DIALOG=OFF
+        -DSDL_VULKAN=OFF
+        -DSDL_METAL=OFF
 )
 
 ExternalProject_Add(zlib
@@ -115,7 +115,7 @@ ExternalProject_Add(harfbuzz
     CMAKE_ARGS ${COMMON_ARGS}
         -DBUILD_SHARED_LIBS=OFF
         -DHB_HAVE_FREETYPE=ON
-        -DHB_BUILD_SUBSET=ON
+        -DHB_BUILD_SUBSET=OFF
         -DHB_BUILD_UTILS=OFF
         -DHB_HAVE_GLIB=OFF
         -DHB_HAVE_ICU=OFF

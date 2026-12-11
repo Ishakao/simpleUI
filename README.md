@@ -44,7 +44,6 @@
 <p>Example of Hello World with bounce animations and TextBox:</p>
 
 ```
-#define SIMPLEUI_IMPLEMENTATION
 #include <simpleUI.h>
 
 int main() {

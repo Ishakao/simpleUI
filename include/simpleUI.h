@@ -10,6 +10,13 @@
 //																												//
 // Change Logs:																								    //
 // All files splitted to .h + .cpp																				//
+// Shaders was moved to SUIshader.*																				//
+// Keyframes in Gradients automatically sorting now																//
+// Main header cleanup																							//
+// Textures with <= 0 size load on atlas bug fixed																//
+// ActiveSafeAnimationsLinks and SafeActiveSignals erase fix													//
+// New namespace in Animate - Gradients (provides possibility to animate gradients								//
+// Splitted atlases for mipmapped and pure textures																//
 //																												//
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -19,7 +26,6 @@
 Use these two cmake options to manage project behaviour:
 -DGLES30=ON/OFF - swap between new 4.6 OpenGL and GL ES 3.0 for mobiles or Mac OS
 -DEXCLUDE_SIMPLEUI_EXTENSION=ON/OFF - exclude extension with additional classes [check SUIextension.* files]
-
 
 */
 
@@ -34,7 +40,7 @@ Use these two cmake options to manage project behaviour:
 // Text Alignment											//
 // Additional keybinds for TextBox (like Ctrl+A)			//
 // Safe object handlers 									//
-// SDL_WaitEvent for static windows					        //
+// SDL_WaitEvent for static scene					        //
 // Fast interface creating system (like fluent-interface)   //
 // IME for TextBox									    	//
 // Complete documentation about library (pdf + website)		//
@@ -80,7 +86,6 @@ using enum SIMPLEUI_CORE::KeyboardKey;
 #include <array>
 #include <cassert>
 #include <stdexcept>
-#include <utf8proc.h>
 
 #ifndef RED_ANSI
 	#define RED_ANSI "\033[31m"
@@ -153,35 +158,39 @@ class ScrollFrame;
 class TextureLabel;
 class LineEx;
 class Atlas;
+class GradientData;
+struct AtlasTexture;
 
-void FlushRectanglesBatch();
 void UpdateObject2DVector(Object2D*);
 
+// Enter event condition enum, describes how enter/leave events will work with objects
 enum SUI_EEC {
 	EEC_DEFAULT = 0,			 // Entered if current object is highest by ZIndex on mouse
 	EEC_EVERY_ENTER,			 // Entered if current object on mouse
 	EEC_IF_DESCENDANT_HIGHER	 // Entered if current object is ancestor of highest ZIndex object on mouse
 };
 
+// Border placement enum, describes where border will be placed relatives on object
 enum BorderPlacement {
 	BORDER_INNER = 0,		// Border will be in rectangle area
 	BORDER_MIDDLE,			// Half of border will be on area and other half will be out of area
 	BORDER_OUTER			// Border will be out of area
 };
 
+// Types of event you can place on object by AddEvent method
 enum EventType {
-	TICK = 0,
+	TICK = 0, 				// [Instance*] calls function every frame
 
-	MOUSE_ENTER = 10,
-	MOUSE_LEAVE = 11,
-	MOUSE_CLICK = 12,
-	MOUSE_HOLD_START = 13,
-	MOUSE_HOLD_END = 14,
+	MOUSE_ENTER = 10,		// [Object2D*] calls function when mouse enters the object (depends on ->EnterEventCondition and ->Active)
+	MOUSE_LEAVE = 11,		// [Object2D*] calls function when mouse leaves the object (depends on ->EnterEventCondition and ->Active)
+	MOUSE_CLICK = 12,		// [Object2D*] calls function when mouse clicked on object (depends on ->EnterEventCondition and ->Active)
+	MOUSE_HOLD_START = 13,  // [Object2D*] calls function when mouse down started on object (depends on ->EnterEventCondition and ->Active)
+	MOUSE_HOLD_END = 14,    // [Object2D*] calls function when mouse released on object (depends on ->EnterEventCondition and ->Active)
 
-	CHILD_ADDED = 20,
-	CHILD_REMOVED = 21,
+	CHILD_ADDED = 20,		// [Instance*] calls function for every child added to object (second parameter will be nullptr if removed child was deleted)
+	CHILD_REMOVED = 21,		// [Instance*] calls function for every child removed to object (second parameter will be nullptr if removed child was deleted)
 
-	TEXT_CHANGED = 30
+	TEXT_CHANGED = 30		// [TextBox and TextLabel] calls function when ->Text was changed
 };
 
 enum class TextAnchorEnum {
@@ -226,18 +235,27 @@ enum InstanceType : int {
 	PROGRESSBAR
 };
 
+// TextBox type enum, describes how text will be displayed and managed
 enum TextBoxType {
-	TEXTBOX_RESIZING = 0,
-	TEXTBOX_VIEWPORTED_X,
-	TEXTBOX_VIEWPORTED_Y,
-	TEXTBOX_VIEWPORTED_XY,
+	TEXTBOX_RESIZING = 0,  // Text will be limited by size of container
+	TEXTBOX_VIEWPORTED_X,  // Text will be unlimited length by X axis, but its size still depends from Y asix
+	TEXTBOX_VIEWPORTED_Y,  // Text will be unlimited length by Y axis, but its size still depends from X asix
+	TEXTBOX_VIEWPORTED_XY, // Text canvas was unlimited and depends only from TextSize
 };
 
+// TextBox next line enum, describes what user must to do for go over next line
 enum TextBoxNextLine {
-	TEXTBOX_NEXTLINE_NOT_ALLOWED = 0,
-	TEXTBOX_NEXTLINE_ENTER,
-	TEXTBOX_NEXTLINE_CTRL_ENTER,
-	TEXTBOX_NEXTLINE_SHIFT_ENTER
+	TEXTBOX_NEXTLINE_NOT_ALLOWED = 0, // User can't go to next line
+	TEXTBOX_NEXTLINE_ENTER,			  // User can go to next line by pressing enter
+	TEXTBOX_NEXTLINE_CTRL_ENTER,	  // User can go to next line by pressing ctrl + enter
+	TEXTBOX_NEXTLINE_SHIFT_ENTER	  // User can go to next line by pressing shift + enter
+};
+
+// Image overlay enum, describes how the image will be positioned in container
+enum ImageOverlayFormat {
+	IMAGE_STRETCH = 0,  // STRETCH ON FULL SIZE
+	IMAGE_FIT, 			// FIT WITH ASPECT SAVING
+	IMAGE_CROP, 		// CUT EXCESS 
 };
 
 struct TexturedTextLabelData {
@@ -246,12 +264,6 @@ struct TexturedTextLabelData {
 	SIMPLEUI_CORE::Vector2 Origin{};
 	float Rotation{};
 	float Roundness{};
-};
-
-enum ImageOverlayFormat {
-	IMAGE_STRETCH = 0, // STRETCH ON FULL SIZE
-	IMAGE_FIT, // FIT WITH ASPECT SAVING
-	IMAGE_CROP, // CUT EXCESS
 };
 
 struct ImageLabelLoadWorker {
@@ -345,9 +357,9 @@ struct SpecialVector2 {
 	using num_x = num<0>;
 	using num_y = num<1>;
 
-// These two fields not for user change, These are public for compliance standard-layout rule to use offsetof in getOwner(). Please do not touch these fields
+// These field not for user change, These are public for compliance standard-layout rule to use offsetof in getOwner(). Please do not touch these fields
 	Object2D* parentalObj = nullptr;
-// These two fields not for user change, These are public for compliance standard-layout rule to use offsetof in getOwner(). Please do not touch these fields
+// These field not for user change, These are public for compliance standard-layout rule to use offsetof in getOwner(). Please do not touch these fields
 	bool alarmWhenChanged = true;
 
 	num_x x;
@@ -365,8 +377,6 @@ struct SpecialVector2 {
 
 static_assert(std::is_standard_layout_v<SpecialVector2>);
 
-struct AtlasTexture;
-
 struct IChangedSignal {
 	friend void Delete(Instance*);
 	virtual ~IChangedSignal() = default;
@@ -377,8 +387,6 @@ protected:
 public:
 	void Disconnect();
 };
-
-class GradientData;
 
 namespace SIMPLEUI_CONTEXT {
 	inline float DeltaTime = 0;
@@ -412,348 +420,6 @@ namespace SIMPLEUI_CONTEXT {
 	
 	inline SIMPLEUI_CORE::Vector2 windowMinimalSize = { 0,0 };
 
-	#ifdef GLES30
-		#define SUI_GLSL_HEADER "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
-	#else
-		#define SUI_GLSL_HEADER "#version 460 core\n"
-	#endif
-
-	#ifdef GLES30
-		inline const char* rectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
-			layout(location = 0) in vec2 corner;
-			layout(location = 1) in vec4 iGradUV;
-			layout(location = 2) in vec2 iGradParams;
-			layout(location = 6) in vec4 iPosSize;
-			layout(location = 7) in vec4 iOriginRotZ;
-			layout(location = 8) in vec4 iDest;
-			layout(location = 9) in vec4 iUV;
-			layout(location = 10) in vec4 iColor;
-			layout(location = 11) in vec4 iBorderColor;
-			layout(location = 12) in float iInset;
-			layout(location = 13) in float iClip;
-			layout(location = 14) in float iShape;
-
-			uniform mat4 mvp;
-
-			out vec2 fragLocal;
-			out vec2 fragUV;
-			out vec4 fragColor;
-			out vec2 fragWorld;
-			flat out vec4 fragBorderColor;
-			flat out float fragUseTex;
-			flat out vec2 fragSDBounds;
-			flat out float fragRadius;
-			flat out float fragBorderThickness;
-			flat out float fragInset;
-			flat out float fragClip;
-			flat out float fragShape;
-			flat out vec4 fragGradUV;
-			flat out vec2 fragGradParams;
-
-			void main() {
-				vec2 halfSize = iPosSize.zw * 0.5;
-				vec2 center = iPosSize.xy + halfSize;
-				vec2 org = iPosSize.xy + iOriginRotZ.xy;
-				float useTex = iDest.z > 0.0 ? 1.0 : 0.0;
-
-				vec2 mn = useTex > 0.5 ? iDest.xy - center : -halfSize - 1.0;
-				vec2 mx = useTex > 0.5 ? mn + iDest.zw : halfSize + 1.0;
-				vec2 l = mix(mn, mx, corner);
-
-				vec2 d = center + l - org;
-				float s = sin(iOriginRotZ.z);
-				float co = cos(iOriginRotZ.z);
-				vec2 p = org + vec2(d.x * co - d.y * s, d.x * s + d.y * co);
-
-				float z = iOriginRotZ.w;
-				float b = floor(z);
-				fragBorderThickness = b;
-				float roundness = clamp((z - b) / 0.99, 0.0, 1.0);
-				fragRadius = min(halfSize.x, halfSize.y) * roundness;
-				fragSDBounds = halfSize - vec2(fragRadius);
-
-				fragLocal = l;
-				fragUV = mix(iUV.xy, iUV.zw, corner);
-				fragUseTex = useTex;
-				fragColor = iColor;
-				fragBorderColor = iBorderColor;
-				fragInset = iInset;
-				fragWorld = p;
-				fragClip = iClip;
-				fragShape = iShape;
-				fragGradUV = iGradUV;
-				fragGradParams = iGradParams;
-
-				gl_Position = mvp * vec4(p, 0.0, 1.0);
-			}
-		)";
-
-		inline const char* rectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
-			in vec2 fragLocal;
-			in vec2 fragUV;
-			in vec4 fragColor;
-			in vec2 fragWorld;
-			flat in vec4 fragBorderColor;
-			flat in float fragUseTex;
-			flat in vec2 fragSDBounds;
-			flat in float fragRadius;
-			flat in float fragBorderThickness;
-			flat in float fragInset;
-			flat in float fragClip;
-			flat in float fragShape;
-			flat in vec4 fragGradUV;
-			flat in vec2 fragGradParams;
-
-			uniform sampler2D texture0;
-			uniform sampler2D gradientTex;
-			uniform sampler2D clipTex;
-
-			layout(location = 0) out vec4 finalColor;
-
-			vec4 fetchClip(int i) {
-				return texelFetch(clipTex, ivec2(i & 1023, i >> 10), 0);
-			}
-
-			float sdRoundBox(vec2 p, vec2 hb, float r) {
-				vec2 q = abs(p) - hb;
-				return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-			}
-
-			float clipSDF(vec2 p, vec4 a, vec4 b) {
-				vec2 q = p - a.xy;
-				q = vec2(b.x * q.x + b.y * q.y, -b.y * q.x + b.x * q.y);
-				vec2 d = abs(q) - a.zw + b.z;
-				return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - b.z;
-			}
-
-			float clipCoverage(vec2 p, float idxf) {
-				if (idxf < 0.0) return 1.0;
-				int idx = int(idxf + 0.5);
-				float d = -1e9;
-				for (int i = 0; i < 32 && idx >= 0; i++) {
-					vec4 a = fetchClip(idx * 2);
-					vec4 b = fetchClip(idx * 2 + 1);
-					d = max(d, clipSDF(p, a, b));
-					idx = int(b.w);
-				}
-				return clamp(0.5 - d, 0.0, 1.0);
-			}
-
-			void main() {
-				int shape = int(fragShape + 0.5);
-
-				if (shape == 0) { // default shape for rectangles
-					vec2 outerHalf = fragSDBounds + vec2(fragRadius);
-					float outerMin = min(outerHalf.x, outerHalf.y);
-					float roundness = outerMin > 0.0 ? fragRadius / outerMin : 0.0;
-
-					bool hasB = fragBorderThickness > 0.5;
-					float dOut = sdRoundBox(fragLocal, fragSDBounds, fragRadius);
-
-					vec2 innerHalf = max(outerHalf - vec2(fragInset), vec2(0.0));
-					float innerR = min(innerHalf.x, innerHalf.y) * roundness;
-					float dIn = sdRoundBox(fragLocal, innerHalf - vec2(innerR), innerR);
-					float fillCov = 1.0 - smoothstep(-0.5, 0.5, dIn - (hasB ? 1.0 : 0.0));
-
-					float ringCov = 0.0;
-					float outerCov = 1.0;
-					if (hasB) {
-						ringCov = smoothstep(-0.5, 0.5, dOut + fragBorderThickness);
-						outerCov = 1.0 - smoothstep(-0.5, 0.5, dOut);
-					}
-
-					vec4 fc = fragColor;
-					if (fragUseTex > 0.5) fc *= texture(texture0, fragUV);
-
-					if (fragGradParams.y > 0.5) {
-						vec2 dir = vec2(cos(fragGradParams.x), sin(fragGradParams.x));
-						float extent = abs(dir.x) * outerHalf.x * 2.0 + abs(dir.y) * outerHalf.y * 2.0;
-						float t = clamp(dot(fragLocal, dir) / max(extent, 1e-5) + 0.5, 0.0, 1.0);
-						vec2 guv = vec2(mix(fragGradUV.x, fragGradUV.z, t), (fragGradUV.y + fragGradUV.w) * 0.5);
-						fc *= texture(gradientTex, guv);
-					}
-
-					float fa = fc.a * fillCov;
-					float ba = fragBorderColor.a * ringCov;
-					float oa = ba + fa * (1.0 - ba);
-					if (oa <= 0.0) discard;
-					vec3 rgb = (fragBorderColor.rgb * ba + fc.rgb * fa * (1.0 - ba)) / oa;
-					oa *= outerCov;
-					oa *= clipCoverage(fragWorld, fragClip);
-					if (oa <= 0.0) discard;
-					finalColor = vec4(rgb, oa);
-				} // add here your shapes
-			}
-		)";
-	#else
-		inline const char* rectangleRoundnessShaderVertexBytes = SUI_GLSL_HEADER R"(
-			layout(location = 0) in vec2 corner;
-			layout(location = 1) in vec4 iGradUV;
-			layout(location = 2) in vec2 iGradParams;
-			layout(location = 6) in vec4 iPosSize;
-			layout(location = 7) in vec4 iOriginRotZ;
-			layout(location = 8) in vec4 iDest;
-			layout(location = 9) in vec4 iUV;
-			layout(location = 10) in vec4 iColor;
-			layout(location = 11) in vec4 iBorderColor;
-			layout(location = 12) in float iInset;
-			layout(location = 13) in float iClip;
-			layout(location = 14) in float iShape;
-
-			uniform mat4 mvp;
-
-			layout(location = 0) out vec2 fragLocal;
-			layout(location = 1) out vec2 fragUV;
-			layout(location = 2) out vec4 fragColor;
-			layout(location = 3) out vec2 fragWorld;
-			layout(location = 4) flat out vec4 fragBorderColor;
-			layout(location = 5) flat out float fragUseTex;
-			layout(location = 6) flat out vec2 fragSDBounds;
-			layout(location = 7) flat out float fragRadius;
-			layout(location = 8) flat out float fragBorderThickness;
-			layout(location = 9) flat out float fragInset;
-			layout(location = 10) flat out float fragClip;
-			layout(location = 11) flat out float fragShape;
-			layout(location = 12) flat out vec4 fragGradUV;
-			layout(location = 13) flat out vec2 fragGradParams;
-
-			void main() {
-				vec2 halfSize = iPosSize.zw * 0.5;
-				vec2 center = iPosSize.xy + halfSize;
-				vec2 org = iPosSize.xy + iOriginRotZ.xy;
-				float useTex = iDest.z > 0.0 ? 1.0 : 0.0;
-
-				vec2 mn = useTex > 0.5 ? iDest.xy - center : -halfSize - 1.0;
-				vec2 mx = useTex > 0.5 ? mn + iDest.zw : halfSize + 1.0;
-				vec2 l = mix(mn, mx, corner);
-
-				vec2 d = center + l - org;
-				float s = sin(iOriginRotZ.z);
-				float co = cos(iOriginRotZ.z);
-				vec2 p = org + vec2(d.x * co - d.y * s, d.x * s + d.y * co);
-
-				float z = iOriginRotZ.w;
-				float b = floor(z);
-				fragBorderThickness = b;
-				float roundness = clamp((z - b) / 0.99, 0.0, 1.0);
-				fragRadius = min(halfSize.x, halfSize.y) * roundness;
-				fragSDBounds = halfSize - vec2(fragRadius);
-
-				fragLocal = l;
-				fragUV = mix(iUV.xy, iUV.zw, corner);
-				fragUseTex = useTex;
-				fragColor = iColor;
-				fragBorderColor = iBorderColor;
-				fragInset = iInset;
-				fragWorld = p;
-				fragClip = iClip;
-				fragShape = iShape;
-				fragGradUV = iGradUV;
-				fragGradParams = iGradParams;
-
-				gl_Position = mvp * vec4(p, 0.0, 1.0);
-			}
-		)";
-
-		inline const char* rectangleRoundnessShaderFragmentBytes = SUI_GLSL_HEADER R"(
-			layout(location = 0) in vec2 fragLocal;
-			layout(location = 1) in vec2 fragUV;
-			layout(location = 2) in vec4 fragColor;
-			layout(location = 3) in vec2 fragWorld;
-			layout(location = 4) flat in vec4 fragBorderColor;
-			layout(location = 5) flat in float fragUseTex;
-			layout(location = 6) flat in vec2 fragSDBounds;
-			layout(location = 7) flat in float fragRadius;
-			layout(location = 8) flat in float fragBorderThickness;
-			layout(location = 9) flat in float fragInset;
-			layout(location = 10) flat in float fragClip;
-			layout(location = 11) flat in float fragShape;
-			layout(location = 12) flat in vec4 fragGradUV;
-			layout(location = 13) flat in vec2 fragGradParams;
-
-			layout(binding = 1) uniform sampler2D gradientTex;
-			
-			layout(binding = 0) uniform sampler2D texture0;
-
-			layout(std430, binding = 0) readonly buffer ClipBuffer {
-				vec4 clips[];
-			};
-
-			layout(location = 0) out vec4 finalColor;
-
-			float sdRoundBox(vec2 p, vec2 hb, float r) {
-				vec2 q = abs(p) - hb;
-				return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-			}
-
-			float clipSDF(vec2 p, vec4 a, vec4 b) {
-				vec2 q = p - a.xy;
-				q = vec2(b.x * q.x + b.y * q.y, -b.y * q.x + b.x * q.y);
-				vec2 d = abs(q) - a.zw + b.z;
-				return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - b.z;
-			}
-
-			float clipCoverage(vec2 p, float idxf) {
-				if (idxf < 0.0) return 1.0;
-				int idx = int(idxf + 0.5);
-				float d = -1e9;
-				for (int i = 0; i < 32 && idx >= 0; i++) {
-					vec4 a = clips[idx * 2];
-					vec4 b = clips[idx * 2 + 1];
-					d = max(d, clipSDF(p, a, b));
-					idx = int(b.w);
-				}
-				return clamp(0.5 - d, 0.0, 1.0);
-			}
-
-			void main() {
-				int shape = int(fragShape + 0.5);
-
-				if (shape == 0) { // default shape for rectangles
-					vec2 outerHalf = fragSDBounds + vec2(fragRadius);
-					float outerMin = min(outerHalf.x, outerHalf.y);
-					float roundness = outerMin > 0.0 ? fragRadius / outerMin : 0.0;
-
-					bool hasB = fragBorderThickness > 0.5;
-					float dOut = sdRoundBox(fragLocal, fragSDBounds, fragRadius);
-
-					vec2 innerHalf = max(outerHalf - vec2(fragInset), vec2(0.0));
-					float innerR = min(innerHalf.x, innerHalf.y) * roundness;
-					float dIn = sdRoundBox(fragLocal, innerHalf - vec2(innerR), innerR);
-					float fillCov = 1.0 - smoothstep(-0.5, 0.5, dIn - (hasB ? 1.0 : 0.0));
-
-					float ringCov = 0.0;
-					float outerCov = 1.0;
-					if (hasB) {
-						ringCov = smoothstep(-0.5, 0.5, dOut + fragBorderThickness);
-						outerCov = 1.0 - smoothstep(-0.5, 0.5, dOut);
-					}
-
-					vec4 fc = fragColor;
-					if (fragUseTex > 0.5) fc *= texture(texture0, fragUV);
-
-					if (fragGradParams.y > 0.5) {
-						vec2 dir = vec2(cos(fragGradParams.x), sin(fragGradParams.x));
-						float extent = abs(dir.x) * outerHalf.x * 2.0 + abs(dir.y) * outerHalf.y * 2.0;
-						float t = clamp(dot(fragLocal, dir) / max(extent, 1e-5) + 0.5, 0.0, 1.0);
-						vec2 guv = vec2(mix(fragGradUV.x, fragGradUV.z, t), (fragGradUV.y + fragGradUV.w) * 0.5);
-						fc *= texture(gradientTex, guv);
-					}
-
-					float fa = fc.a * fillCov;
-					float ba = fragBorderColor.a * ringCov;
-					float oa = ba + fa * (1.0 - ba);
-					if (oa <= 0.0) discard;
-					vec3 rgb = (fragBorderColor.rgb * ba + fc.rgb * fa * (1.0 - ba)) / oa;
-					oa *= outerCov;
-					oa *= clipCoverage(fragWorld, fragClip);
-					if (oa <= 0.0) discard;
-					finalColor = vec4(rgb, oa);
-				} // add here your shapes
-			}
-		)";
-	#endif
-
 	inline int rectangleRoundnessShader = -1;
 	inline int currentCustomShader = -1;
 
@@ -763,6 +429,7 @@ namespace SIMPLEUI_CONTEXT {
 
 	inline size_t framesSinceStart = 0;
 	inline std::vector<uint8_t> deletedObjectsByID;
+	inline std::vector<long long> freeIDs;
 
 	inline std::vector<Atlas*> AtlasArray;
 	inline size_t atlasTextureId = 1;
@@ -807,8 +474,6 @@ namespace SIMPLEUI_CONTEXT {
 	inline GLuint currentBatchGradientAtlas = 0;
 	inline std::unordered_map<int, GradientData*> gradients;
 }
-
-void DrawRoundRectBatch(const RoundRectData&);
 
 namespace SIMPLEUI_GRAPHICS_WRAPS {
 	void BeginShaderMode(SIMPLEUI_CORE::Shader shader);
@@ -855,6 +520,7 @@ class Atlas {
 	bool pleaseGenerateMipmaps = false;
 public:
 	bool loaded = false;
+	const bool Mipmaped = false;
 
 	SIMPLEUI_CORE::Texture texture();
 	SIMPLEUI_CORE::RenderTexture renderTexture();
@@ -862,12 +528,12 @@ public:
 	void remove(AtlasTexture& t);
 	void copyFrom(const AtlasTexture& t, const SIMPLEUI_CORE::Texture& src);
 	void update(AtlasTexture& t, const SIMPLEUI_CORE::Image& img);
-	AtlasTexture add(SIMPLEUI_CORE::Image img);
+	AtlasTexture add(const SIMPLEUI_CORE::Image& img);
 	AtlasTexture reserve(int w, int h);
 	void write(const AtlasTexture& t, const unsigned char* rgba);
 	SIMPLEUI_CORE::Rectangle rawSource(const AtlasTexture& t) const;
 	AtlasTexture add(int width, int height);
-	Atlas(int size = DEFAULT_ATLAS_SIZE, int pad = 4);
+	Atlas(int size, bool m, int pad = 4);
 
 	Atlas(const Atlas&) = delete;
 	Atlas& operator=(const Atlas&) = delete;
@@ -996,8 +662,8 @@ namespace SIMPLEUI_GRAPHICS_WRAPS {
 void AddFontToQueue(const char* name, std::string path, int size);
 void CreateFont(const std::string& name, const std::string& path, int size=64);
 void CreateFont(const std::string& name, const std::vector<std::string>& paths, int size=64);
-AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, int sizeOfAtlas = DEFAULT_ATLAS_SIZE);
-AtlasTexture LoadRenderTextureOnAtlas(int width, int height, int sizeOfAtlas = DEFAULT_ATLAS_SIZE);
+AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, bool m, int sizeOfAtlas = DEFAULT_ATLAS_SIZE);
+AtlasTexture LoadRenderTextureOnAtlas(int width, int height, bool m, int sizeOfAtlas = DEFAULT_ATLAS_SIZE);
 void UnloadTextureFromAtlas(AtlasTexture& t);
 void LoadImage(const std::string& name, const std::string& path);
 void UnloadImage(const std::string& name);
@@ -1008,16 +674,61 @@ void UnloadShader(int id);
 FT_TextManagement::FT_Font& getFont(int index);
 int getFontIndex(const std::string& name);
 
+namespace Animate{
+	enum Function {
+		Linear = 0,
+		Quad,
+		Cube,
+		Sine,
+		Circular,
+		Exponential,
+		Bounce
+	};
+
+	enum Ease {
+		In = 0,
+		Out,
+	};
+
+	namespace Gradients{
+		void Create(int gradientID, float seconds, const std::vector<std::pair<float, float>>&, Function func = Linear, Ease ease = In);
+		void Create(int gradientID, float seconds, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&, Function func = Linear, Ease ease = In);
+		void Create(int gradientID, float seconds, const std::vector<std::pair<float, float>>&, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&, Function func = Linear, Ease ease = In);
+
+		struct GradientAnimationData {
+			int id{};
+			float currentTime{};
+			float endTime{};
+			Function func{};
+			Ease ease{};
+			std::vector<std::pair<float, float>> startT;
+			std::vector<std::pair<float, float>> endT;
+			std::vector<std::pair<float, SIMPLEUI_CORE::Color>> startC;
+			std::vector<std::pair<float, SIMPLEUI_CORE::Color>> endC;
+
+			bool Update();
+		};
+
+		inline std::unordered_map<int, GradientAnimationData> ActiveAnimations;
+
+		void StopAnimation(int gradientID);
+	}
+};
+
 class GradientData {
 	friend int CreateGradient(
 		const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&, 
 		const std::vector<std::pair<float, float>>&
 	);
 	friend void DrawFrame(Instance*);
-	friend void ChangeGradientColors(int, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&);
-	friend void ChangeGradientTransparencies(int, const std::vector<std::pair<float, float>>&);
+	friend void ChangeGradientColors(int, std::vector<std::pair<float, SIMPLEUI_CORE::Color>>);
+	friend void ChangeGradientTransparencies(int, std::vector<std::pair<float, float>>);
 	friend void DestroyGradient(int);
 	friend void SUI_CleanUp();
+	friend void Animate::Gradients::Create(int, float, const std::vector<std::pair<float, float>>&, Function, Ease);
+	friend void Animate::Gradients::Create(int, float, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&, Function, Ease);
+	friend void Animate::Gradients::Create(int, float, const std::vector<std::pair<float, float>>&, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&, Function, Ease);
+	friend bool Animate::Gradients::GradientAnimationData::Update();
 
 	AtlasTexture tex{};
 	std::vector<std::pair<float, SIMPLEUI_CORE::Color>> colors = {{0, {255,255,255,255}}, {1, {255,255,255,255}}};
@@ -1028,20 +739,20 @@ class GradientData {
 	GradientData(const GradientData& other) = delete;
 	GradientData(GradientData&& other) = delete;
 	~GradientData();
-	GradientData(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC);
-	GradientData(const std::vector<std::pair<float, float>>& keysT);
-	GradientData(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC, const std::vector<std::pair<float, float>>& keysT);
+	GradientData(std::vector<std::pair<float, SIMPLEUI_CORE::Color>> keysC);
+	GradientData(std::vector<std::pair<float, float>> keysT);
+	GradientData(std::vector<std::pair<float, SIMPLEUI_CORE::Color>> keysC, std::vector<std::pair<float, float>> keysT);
 
 	static SIMPLEUI_CORE::Color LerpColor(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& k, float t);
-	static float LerpAlpha(const std::vector<std::pair<float, float>>& k, float t);
+	static float LerpTransparancies(const std::vector<std::pair<float, float>>& k, float t);
 	std::vector<SIMPLEUI_CORE::Color> BuildPixels() const;
 	void UpdateTexture();
 public:
 	const AtlasTexture& Texture();
 };
 
-void ChangeGradientColors(int id, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC);
-void ChangeGradientTransparencies(int id, const std::vector<std::pair<float, float>>& keysT);
+void ChangeGradientColors(int id, std::vector<std::pair<float, SIMPLEUI_CORE::Color>> keysC);
+void ChangeGradientTransparencies(int id, std::vector<std::pair<float, float>> keysT);
 
 int CreateGradient(
 	const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC={{0, {255,255,255,255}}, {1, {255,255,255,255}}}, 
@@ -1164,27 +875,11 @@ namespace Animate {
 	template <typename T, typename Y>
 	constexpr bool is_castable_v = is_castable<T, Y>::value;
 
-	enum Function {
-		Linear,
-		Quad,
-		Cube,
-		Sine,
-		Circular,
-		Exponential,
-		Bounce
-	};
-
-	enum Ease {
-		In = 0,
-		Out,
-	};
-
 	float GetTime(Function f, Ease e, float t);
 
 	class Animation;
-	inline std::unordered_map<void*, Animation*> ActiveAnimations;
-
 	class SafeAnimation;
+	inline std::unordered_map<void*, Animation*> ActiveAnimations;
 	inline std::unordered_map<void*, SafeAnimation*> ActiveSafeAnimations;
 	inline std::unordered_map<Instance*, std::vector<void*>> ActiveSafeAnimationsLinks;
 
@@ -1200,7 +895,7 @@ namespace Animate {
 
 	template<typename T>
 	AnimationType ConvertAnimationType();
-	void DeleteCurrent(void* ptr);
+	void StopAnimation(void* ptr);
 
 	class Animation {
 		void* ptr = nullptr;
@@ -1244,8 +939,13 @@ namespace Animate {
 				return nullptr;
 			}
 
-			DeleteCurrent((void*)ptr);
 			AnimationType type = ConvertAnimationType<T>();
+			if (type == AnimationType::NONE) {
+				std::cout << RED_ANSI << "Animate, unacceptable type" << DEFAULT_ANSI << std::endl;
+				return nullptr;
+			}
+
+			StopAnimation((void*)ptr);
 			Animation* s = new Animation(ptr, time, endValue, type, func, ease);
 			ActiveAnimations.insert({ ptr, s });
 			return s;
@@ -1302,8 +1002,13 @@ namespace Animate {
 				return nullptr;
 			}
 
-			DeleteCurrent((void*)ptr);
 			AnimationType type = ConvertAnimationType<T>();
+			if (type == AnimationType::NONE) {
+				std::cout << RED_ANSI << "Animate, unacceptable type" << DEFAULT_ANSI << std::endl;
+				return nullptr;
+			}
+
+			StopAnimation((void*)ptr);
 			SafeAnimation* s = new SafeAnimation(Link, ptr, time, endValue, type, func, ease);
 
 			ActiveSafeAnimations.insert({ ptr, s });
@@ -1885,7 +1590,7 @@ public:
 
 	bool MouseEntered = false; // works with MOUSE_ENTER MOUSE_LEAVE events only
 
-	int BackgroundShape = 0; // 0 default builtin shape. change it to use your shapes (describe custom shape in SIMPLEUI_CONTEXT::rectangleRoundnessShaderFragmentBytes on ~450 and ~650 lines in simpleUI.h)
+	int BackgroundShape = 0; // 0 default builtin shape. change it to use your shapes (describe custom shape in SIMPLEUI_SHADER::rectangleRoundnessShaderFragmentBytes from src/SUIshader.cpp)
 
 	int BackgroundGradientIndex = -1; // Index of GradientData which contains color and transparency sequences
 	int BackgroundGradientRotation = 0;
@@ -1900,6 +1605,7 @@ public:
 };
 
 class LineEx : public Instance { // it cannot contain Object2D inheritors inside itself  |  only necessary for drawing lines  | Unstable
+	// I think this object was not ready to be in any scene. I will fix it at all soon
 	constexpr static const char* DefaultName = "LineEx";
 	constexpr static InstanceType DefaultClass = LINEEX;
 
@@ -1988,7 +1694,7 @@ public:
 
 		return i;
 	}
-
+private:
 	static LineEx* New(Instance* parent = nullptr) {
 		LineEx* i = new LineEx(parent);
 		return i;
@@ -2249,7 +1955,7 @@ public:
 	void Draw() override;
 	void InputHandler();
 	void Update(bool posOrSizeChanged) override;
-	size_t Size(); // returns quantity of symbols (not byte size, a symbol size)
+	size_t size(); // returns quantity of symbols (not byte size, a symbol size)
 	TextBox* Clone() const override;
 	static TextBox* New(Instance* parent = nullptr);
 };

@@ -14,14 +14,6 @@ GraphBuilder::GraphSequence::GraphSequence(const GraphSequence& other) : id(othe
     thickness = other.thickness;
 }
 
-void GraphBuilder::refreshAtlasMipmaps(Atlas* atlas) {
-    if (!atlas) return;
-    SIMPLEUI_CORE::Texture atlasTex = atlas->texture();
-    if (atlasTex.id and atlasTex.mipmaps > 1) {
-        SIMPLEUI_CORE::GenTextureMipmaps(atlasTex);
-    }
-}
-
 void GraphBuilder::updateTexture() {
     if (!cachedTexture.id or !cachedTexture.currentAtlas) return;
 
@@ -157,8 +149,8 @@ void GraphBuilder::updateLeftLabelTexture(
         UnloadTextureFromAtlas(cached);
         cached = LoadRenderTextureOnAtlas(
             std::max(1, static_cast<int>(std::ceilf(reqW * textureAspect))),
-            std::max(1, static_cast<int>(std::ceilf(reqH * textureAspect)))
-        );
+            std::max(1, static_cast<int>(std::ceilf(reqH * textureAspect))),
+        false);
     }
 
     if (!cached.id or !cached.currentAtlas) {
@@ -412,8 +404,8 @@ void GraphBuilder::Draw() {
         UnloadTextureFromAtlas(cachedTexture);
         cachedTexture = LoadRenderTextureOnAtlas(
             std::max(1, static_cast<int>(std::ceilf(wanted.x * textureAspect))),
-            std::max(1, static_cast<int>(std::ceilf(wanted.y * textureAspect)))
-        );
+            std::max(1, static_cast<int>(std::ceilf(wanted.y * textureAspect))),
+        false);
         textureSize = wanted;
         updateTexture();
     } else if (conditionToUpdate or sizeChanged) {
@@ -823,8 +815,8 @@ void CheckBox::RedrawText(button& but, SIMPLEUI_CORE::Vector2 targetSize) {
         UnloadTextureFromAtlas(but.tex);
         but.tex = LoadRenderTextureOnAtlas(
             std::max(1, static_cast<int>(std::ceilf(reqW * textureAspect))),
-            std::max(1, static_cast<int>(std::ceilf(reqH * textureAspect)))
-        );
+            std::max(1, static_cast<int>(std::ceilf(reqH * textureAspect))),
+        false);
     }
 
     if (!but.tex.id or !but.tex.currentAtlas) {
@@ -845,11 +837,11 @@ CheckBox::CheckBox(Instance* p) : Object2D(p) { Name = DefaultName; Class = Defa
 CheckBox::~CheckBox() {
     for (button& but : buttons) {
         UnloadTextureFromAtlas(but.tex);
-        Animate::DeleteCurrent(&but.ButtonBorderColor);
-        Animate::DeleteCurrent(&but.ButtonColor);
-        Animate::DeleteCurrent(&but.ButtonBorderTransparency);
-        Animate::DeleteCurrent(&but.ButtonTransparency);
-        Animate::DeleteCurrent(&but.ButtonBorderThickness);
+        Animate::StopAnimation(&but.ButtonBorderColor);
+        Animate::StopAnimation(&but.ButtonColor);
+        Animate::StopAnimation(&but.ButtonBorderTransparency);
+        Animate::StopAnimation(&but.ButtonTransparency);
+        Animate::StopAnimation(&but.ButtonBorderThickness);
     }
 }
 

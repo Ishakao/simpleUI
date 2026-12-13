@@ -49,7 +49,6 @@ class GraphBuilder : public Object2D {
 	bool GraphDirty = false;
 	bool hasValidRange = false;
 
-	static void refreshAtlasMipmaps(Atlas* atlas);
 	void updateTexture();
 	void updateLeftLabelTexture(
 		AtlasTexture& cached,

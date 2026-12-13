@@ -2,6 +2,8 @@
 #include <cstring>
 
 #include <simpleUI.h>
+#include <SUIshader.h>
+#include <utf8proc.h>
 
 #include <freetype2/ft2build.h>
 #include FT_FREETYPE_H
@@ -9,7 +11,6 @@
 #include <harfbuzz/hb-ft.h>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#define STB_IMAGE_IMPLEMENTATION
 #define STB_RECT_PACK_IMPLEMENTATION
 
 #include <stb_image_write.h>
@@ -187,7 +188,7 @@ struct Atlas::AtlasImpl {
 };
 
 SIMPLEUI_CORE::Texture Atlas::texture() {
-    if (pleaseGenerateMipmaps) {
+    if (pleaseGenerateMipmaps and Mipmaped) {
         SIMPLEUI_CORE::GenTextureMipmaps(tex);
         pleaseGenerateMipmaps = false;
     }
@@ -195,7 +196,7 @@ SIMPLEUI_CORE::Texture Atlas::texture() {
 }
 
 SIMPLEUI_CORE::RenderTexture Atlas::renderTexture() {
-    if (pleaseGenerateMipmaps) {
+    if (pleaseGenerateMipmaps and Mipmaped) {
         SIMPLEUI_CORE::GenTextureMipmaps(tex);
         pleaseGenerateMipmaps = false;
     }
@@ -255,26 +256,6 @@ void Atlas::update(AtlasTexture& t, const SIMPLEUI_CORE::Image& img) {
     pleaseGenerateMipmaps = true;
 }
 
-AtlasTexture Atlas::add(SIMPLEUI_CORE::Image img) {
-    if (!img.data or img.width <= 0 or img.height <= 0) return { 0 };
-    if (!impl) return {};
-
-    stbrp_rect r{};
-    r.w = img.width + padding * 2;
-    r.h = img.height + padding * 2;
-    if (!stbrp_pack_rects(&impl->ctx, &r, 1)) return { 0 };
-
-    int x = r.x + padding;
-    int y = r.y + padding;
-
-    SIMPLEUI_CORE::UpdateTextureRec(tex.texture, { static_cast<float>(x), static_cast<float>(y), static_cast<float>(img.width), static_cast<float>(img.height) }, img.data);
-    pleaseGenerateMipmaps = true;
-
-    AtlasTexture att{ SIMPLEUI_CONTEXT::atlasTextureId++, { static_cast<float>(x), static_cast<float>(y) }, { static_cast<float>(img.width), static_cast<float>(img.height) }, this };
-    textures.push_back(att);
-    return att;
-}
-
 AtlasTexture Atlas::reserve(int w, int h) {
     if (w <= 0 or h <= 0) return { 0 };
     if (!impl) return {};
@@ -298,6 +279,30 @@ SIMPLEUI_CORE::Rectangle Atlas::rawSource(const AtlasTexture& t) const {
     return { t.position.x, t.position.y, t.size.x, t.size.y };
 }
 
+AtlasTexture Atlas::add(const SIMPLEUI_CORE::Image& img) {
+    if (!img.data or img.width <= 0 or img.height <= 0) return { 0 };
+    if (!impl) {
+        return {};
+    }
+
+    stbrp_rect r{};
+    r.w = img.width + padding * 2;
+    r.h = img.height + padding * 2;
+    if (!stbrp_pack_rects(&impl->ctx, &r, 1)) {
+        return {};
+    }
+
+    int x = r.x + padding;
+    int y = r.y + padding;
+
+    SIMPLEUI_CORE::UpdateTextureRec(tex.texture, { static_cast<float>(x), static_cast<float>(y), static_cast<float>(img.width), static_cast<float>(img.height) }, img.data);
+    pleaseGenerateMipmaps = true;
+
+    AtlasTexture att{ SIMPLEUI_CONTEXT::atlasTextureId++, { static_cast<float>(x), static_cast<float>(y) }, { static_cast<float>(img.width), static_cast<float>(img.height) }, this };
+    textures.push_back(att);
+    return att;
+}
+
 AtlasTexture Atlas::add(int width, int height) {
     if (width <= 0 or height <= 0) return { 0 };
     if (!impl) return {};
@@ -315,7 +320,7 @@ AtlasTexture Atlas::add(int width, int height) {
     return att;
 }
 
-Atlas::Atlas(int size, int pad) : padding(pad) {
+Atlas::Atlas(int size, bool m, int pad) : Mipmaped(m), padding(pad) {
     tex = SIMPLEUI_CORE::LoadRenderTexture(size, size);
     if (tex.id) {
         loaded = true;
@@ -383,17 +388,26 @@ void EndAtlasDraw(const AtlasTexture& t) {
 	}
 }
 
-AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, int sizeOfAtlas) {
+AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, bool mipmaped, int sizeOfAtlas) {
+    if (image.width <= 0 or image.height <= 0) return {};
 	if (sizeOfAtlas > MAX_TEXTURE_LIMIT or image.width > MAX_TEXTURE_LIMIT or image.height > MAX_TEXTURE_LIMIT) return {};
 	
 	for (Atlas* atlas : SIMPLEUI_CONTEXT::AtlasArray) {
+        if (mipmaped != atlas->Mipmaped) continue;
 		AtlasTexture t = atlas->add(image);
 		if (t.id) return t;
 	}
 
 	for (int size = sizeOfAtlas; size <= MAX_TEXTURE_LIMIT; size *= 2) {
 		if (size < image.width or size < image.height) continue;
-		Atlas* atlas = new Atlas(size);
+		Atlas* atlas = new Atlas(size, mipmaped);
+
+        if (!atlas->loaded) {
+			std::cout << RED_ANSI << "Atlas cannot be created with size " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
+			delete atlas;
+			return {};
+		}
+
 		AtlasTexture t = atlas->add(image);
 		if (t.id) return t;
 
@@ -404,17 +418,20 @@ AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, int sizeOfAtl
 	return {};
 }
 
-AtlasTexture LoadRenderTextureOnAtlas(int width, int height, int sizeOfAtlas) {
+AtlasTexture LoadRenderTextureOnAtlas(int width, int height, bool mipmaped, int sizeOfAtlas) {
+    if (width <= 0 or height <= 0) return {};
 	if (sizeOfAtlas > MAX_TEXTURE_LIMIT or width > MAX_TEXTURE_LIMIT or height > MAX_TEXTURE_LIMIT) return {};
 
 	for (Atlas* atlas : SIMPLEUI_CONTEXT::AtlasArray) {
+        if (mipmaped != atlas->Mipmaped) continue;
 		AtlasTexture t = atlas->add(width, height);
 		if (t.id) return t;
 	}
 
 	for (int size = sizeOfAtlas; size <= MAX_TEXTURE_LIMIT; size *= 2) {
 		if (size < width or size < height) continue;
-		Atlas* atlas = new Atlas(size);
+		Atlas* atlas = new Atlas(size, mipmaped);
+
 		if (!atlas->loaded) {
 			std::cout << RED_ANSI << "Atlas cannot be created with size " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
 			delete atlas;
@@ -424,7 +441,7 @@ AtlasTexture LoadRenderTextureOnAtlas(int width, int height, int sizeOfAtlas) {
 		AtlasTexture t = atlas->add(width, height);
 		if (t.id) return t;
 
-		std::cout << YELLOW_ANSI << "Image cannot be placed on atlas " << sizeOfAtlas << "x" << sizeOfAtlas << "." << DEFAULT_ANSI << std::endl;
+		std::cout << YELLOW_ANSI << "Image cannot be placed on atlas " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
 		delete atlas;
 	}
 
@@ -444,7 +461,7 @@ void LoadImage(const std::string& name, const std::string& path) {
 
 	if (SIMPLEUI_CORE::IsWindowReady()) {
 		SIMPLEUI_CORE::Image img = SIMPLEUI_CORE::LoadImage(path.c_str());
-		AtlasTexture tex = LoadTextureOnAtlas(img);
+		AtlasTexture tex = LoadTextureOnAtlas(img, true);
 		SIMPLEUI_CONTEXT::loadedImages.insert({ name, {img, tex} });
 	} else {
 		if (SIMPLEUI_CONTEXT::pendingImages.find(name) != SIMPLEUI_CONTEXT::pendingImages.end()) {
@@ -539,7 +556,7 @@ AtlasTexture FT_TextManagement::AllocGlyph(int w, int h) {
         AtlasTexture t = a->reserve(w, h);
         if (t.id) { GlyphAtlas = a; return t; }
     }
-    Atlas* a = new Atlas();
+    Atlas* a = new Atlas(DEFAULT_ATLAS_SIZE, true);
     if (!a->loaded) { delete a; return { 0 }; }
     GlyphAtlas = a;
     return a->reserve(w, h);
@@ -1026,7 +1043,7 @@ SIMPLEUI_CORE::Color GradientData::LerpColor(const std::vector<std::pair<float, 
     return SIMPLEUI_CORE::Color{mix(c0.r, c1.r), mix(c0.g, c1.g), mix(c0.b, c1.b), mix(c0.a, c1.a)};
 }
 
-float GradientData::LerpAlpha(const std::vector<std::pair<float, float>>& k, float t) {
+float GradientData::LerpTransparancies(const std::vector<std::pair<float, float>>& k, float t) {
     if (k.empty()) return 0.0f;
     if (t <= k.front().first) return k.front().second;
     if (t >= k.back().first) return k.back().second;
@@ -1043,7 +1060,7 @@ std::vector<SIMPLEUI_CORE::Color> GradientData::BuildPixels() const {
     for (size_t i = 0; i < n; i++) {
         float t = n > 1 ? static_cast<float>(i) / (n - 1) : 0.0f;
         SIMPLEUI_CORE::Color c = LerpColor(colors, t);
-        float tr = std::clamp(LerpAlpha(transparencies, t), 0.0f, 1.0f);
+        float tr = std::clamp(LerpTransparancies(transparencies, t), 0.0f, 1.0f);
         c.a = static_cast<uint8_t>(c.a * (1.0f - tr) + 0.5f);
         px[i] = c;
     }
@@ -1057,16 +1074,17 @@ void GradientData::UpdateTexture() {
     img.data = px.data();
     img.width = (int)px.size();
     img.height = 1;
-
+    
     if (tex.id and tex.currentAtlas) {
         if (tex.size.x < img.width or tex.size.y < img.height) {
             UnloadTextureFromAtlas(tex);
-            tex = LoadTextureOnAtlas(img);
+            
+            tex = LoadTextureOnAtlas(img, false);
         } else {
             tex.currentAtlas->update(tex, img);
         }
     } else {
-        tex = LoadTextureOnAtlas(img);
+        tex = LoadTextureOnAtlas(img, false);
     }
 }
 
@@ -1081,19 +1099,50 @@ GradientData::~GradientData() {
     }
 }
 
-GradientData::GradientData(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC) : colors(keysC) {}
-GradientData::GradientData(const std::vector<std::pair<float, float>>& keysT) : transparencies(keysT) {}
-GradientData::GradientData(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC, const std::vector<std::pair<float, float>>& keysT) : colors(keysC), transparencies(keysT) {}
+void sortGradientC(std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC) {
+    std::sort(keysC.begin(), keysC.end(), 
+        [](const std::pair<float, SIMPLEUI_CORE::Color>& a, const std::pair<float, SIMPLEUI_CORE::Color>& b){
+            return a.first < b.first;
+    });
+}
 
-void ChangeGradientColors(int id, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC) {
-	auto it = SIMPLEUI_CONTEXT::gradients.find(id);
+void sortGradientT(std::vector<std::pair<float, float>>& keysT) {
+    std::sort(keysT.begin(), keysT.end(), 
+        [](const std::pair<float, float>& a, const std::pair<float, float>& b){
+            return a.first < b.first;
+    });
+}
+
+GradientData::GradientData(std::vector<std::pair<float, SIMPLEUI_CORE::Color>> keysC) {
+    sortGradientC(keysC);
+    colors = keysC;   
+}
+
+GradientData::GradientData(std::vector<std::pair<float, float>> keysT) {
+    sortGradientT(keysT);
+    transparencies = keysT;
+}
+
+GradientData::GradientData(std::vector<std::pair<float, SIMPLEUI_CORE::Color>> keysC, std::vector<std::pair<float, float>> keysT) {
+    sortGradientC(keysC);
+    colors = keysC;
+    sortGradientT(keysT);
+    transparencies = keysT;
+}
+
+void ChangeGradientColors(int id, std::vector<std::pair<float, SIMPLEUI_CORE::Color>> keysC) {
+	sortGradientC(keysC);
+    
+    auto it = SIMPLEUI_CONTEXT::gradients.find(id);
 	if (it != SIMPLEUI_CONTEXT::gradients.end()) {
 		it->second->colors = keysC;
 		it->second->needUpdate = true;
 	}
 }
 
-void ChangeGradientTransparencies(int id, const std::vector<std::pair<float, float>>& keysT) {
+void ChangeGradientTransparencies(int id, std::vector<std::pair<float, float>> keysT) {
+    sortGradientT(keysT);
+
 	auto it = SIMPLEUI_CONTEXT::gradients.find(id);
 	if (it != SIMPLEUI_CONTEXT::gradients.end()) {
 		it->second->transparencies = keysT;
@@ -1426,6 +1475,174 @@ Animate::SafeAnimation::SafeAnimation(Instance* l, SpecialVector2* ptr, float ti
 Animate::SafeAnimation::SafeAnimation(Instance* l, SpecialVector2::num_x* ptr, float time, float endValue, Animate::AnimationType type, Function func, Ease ease) : LinkedTo(l), type(type), startValueNX(*ptr), endValueNX(endValue), ptr(ptr), func(func), ease(ease), endTime(time) {}
 Animate::SafeAnimation::SafeAnimation(Instance* l, SpecialVector2::num_y* ptr, float time, float endValue, Animate::AnimationType type, Function func, Ease ease) : LinkedTo(l), type(type), startValueNY(*ptr), endValueNY(endValue), ptr(ptr), func(func), ease(ease), endTime(time) {}
 
+void Animate::StopAnimation(void* ptr) {
+    auto an = ActiveAnimations.find(ptr);
+    if (an != ActiveAnimations.end()) {
+        delete an->second;
+        ActiveAnimations.erase(an);
+    }
+
+    auto an2 = ActiveSafeAnimations.find(ptr);
+    if (an2 != ActiveSafeAnimations.end()) {
+
+        SafeAnimation* animation = an2->second;
+
+        auto it = ActiveSafeAnimationsLinks.find(const_cast<Instance*>(animation->LinkedTo));
+        if (it != ActiveSafeAnimationsLinks.end()) {
+            for (int i = 0; i < it->second.size(); i++) {
+                if (it->second[i] == ptr) {
+                    it->second.erase(it->second.begin() + i);
+                    break;
+                }
+            }
+        }
+
+        delete animation;
+        ActiveSafeAnimations.erase(an2);
+    }
+}
+
+template <class T, class LerpFn>
+std::vector<std::pair<float, T>> ResampleStops(const std::vector<std::pair<float, T>>& s,
+std::size_t n, LerpFn lerp) {
+    std::vector<std::pair<float, T>> out; out.reserve(n);
+    const std::size_t last = s.size() - 1;
+
+    for (std::size_t i = 0; i < n; i++) {
+        float f = n > 1 ? static_cast<float>(i) * static_cast<float>(last) / static_cast<float>(n - 1) : 0.0f;
+        std::size_t lo = std::min(static_cast<std::size_t>(f), last);
+        std::size_t hi = std::min(lo + 1, last);
+        float k = f - static_cast<float>(lo);
+        out.emplace_back(FloatLerp(s[lo].first, s[hi].first, k), lerp(s[lo].second, s[hi].second, k));
+    }
+
+    return out;
+}
+
+template <class T, class LerpFn>
+std::vector<std::pair<float, T>> LerpStops(const std::vector<std::pair<float, T>>& a,
+const std::vector<std::pair<float, T>>& b, float t, LerpFn lerp) {
+    if (b.empty()) return {};
+    if (a.empty()) return b;
+
+    auto ra = ResampleStops(a, b.size(), lerp);
+    std::vector<std::pair<float, T>> out; out.reserve(b.size());
+
+    for (std::size_t i = 0; i < b.size(); i++) {
+        out.emplace_back(FloatLerp(ra[i].first, b[i].first, t), lerp(ra[i].second, b[i].second, t));
+    }
+
+    return out;
+}
+
+std::vector<std::pair<float, float>> TransparenciesVectorsLerp(const std::vector<std::pair<float, float>>& a, const std::vector<std::pair<float, float>>& b, float t) {
+    return LerpStops(a, b, t, FloatLerp);
+}
+
+std::vector<std::pair<float, SIMPLEUI_CORE::Color>> ColorsVectorsLerp(const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& a, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& b, float t) {
+    return LerpStops(a, b, t, SIMPLEUI_CORE::ColorLerp);
+}
+
+bool Animate::Gradients::GradientAnimationData::Update() {
+    auto it = SIMPLEUI_CONTEXT::gradients.find(id);
+    if (it == SIMPLEUI_CONTEXT::gradients.end()) return true;
+    currentTime+=SIMPLEUI_CONTEXT::DeltaTime;
+
+    bool r = false;
+    float t = GetTime(func, ease, currentTime / endTime);
+
+    if (currentTime >= endTime) {
+        r = true;
+        t = GetTime(func, ease, 1);
+    }
+
+    GradientData* g = it->second;
+    if (endT.size()) {
+        g->transparencies = TransparenciesVectorsLerp(startT, endT, t);
+        g->needUpdate = true;
+    }
+
+    if (endC.size()) {
+        g->colors = ColorsVectorsLerp(startC, endC, t);
+        g->needUpdate = true;
+    }
+
+    return r;
+}
+
+void Animate::Gradients::StopAnimation(int gradientID) {
+    auto it = ActiveAnimations.find(gradientID);
+    if (it != ActiveAnimations.end()) {
+        ActiveAnimations.erase(it);
+    }
+}
+
+void Animate::Gradients::Create(int gradientID, float seconds, const std::vector<std::pair<float, float>>& keysT, Function func, Ease ease) {
+    StopAnimation(gradientID);
+
+    if (keysT.empty()) return;
+
+    auto it = SIMPLEUI_CONTEXT::gradients.find(gradientID);
+    if (it == SIMPLEUI_CONTEXT::gradients.end()) {
+        return;
+    }
+
+    GradientAnimationData data;
+    data.id = gradientID;
+    data.endTime = seconds;
+    data.endT = keysT;
+    data.startT = it->second->transparencies;
+
+    sortGradientT(data.endT);
+
+    ActiveAnimations.insert({data.id, std::move(data)});
+}
+
+void Animate::Gradients::Create(int gradientID, float seconds, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC, Function func, Ease ease) {
+    StopAnimation(gradientID);
+
+    if (keysC.empty()) return;
+
+    auto it = SIMPLEUI_CONTEXT::gradients.find(gradientID);
+    if (it == SIMPLEUI_CONTEXT::gradients.end()) {
+        return;
+    }
+
+    GradientAnimationData data;
+    data.id = gradientID;
+    data.endTime = seconds;
+    data.endC = keysC;
+    data.startC = it->second->colors;
+
+    sortGradientC(data.endC);
+
+    ActiveAnimations.insert({data.id, std::move(data)});
+}
+
+void Animate::Gradients::Create(int gradientID, float seconds, const std::vector<std::pair<float, float>>& keysT, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC, Function func, Ease ease) {
+     StopAnimation(gradientID);
+
+    if (keysT.empty() and keysC.empty()) return;
+
+    auto it = SIMPLEUI_CONTEXT::gradients.find(gradientID);
+    if (it == SIMPLEUI_CONTEXT::gradients.end()) {
+        return;
+    }
+
+    GradientAnimationData data;
+    data.id = gradientID;
+    data.endTime = seconds;
+    if (keysC.size()) data.endC = keysC;
+    if (keysT.size()) data.endT = keysT;
+    if (keysC.size()) data.startC = it->second->colors;
+    if (keysT.size()) data.startT = it->second->transparencies;
+
+    sortGradientC(data.endC);
+    sortGradientT(data.endT);
+
+    ActiveAnimations.insert({data.id, std::move(data)});
+}
+
 void Animate::UpdateAnimations(float t) {
     std::vector<Animation*> doneA;
     for (auto it = ActiveAnimations.begin(); it != ActiveAnimations.end();) {
@@ -1463,82 +1680,16 @@ void Animate::UpdateAnimations(float t) {
         sa->Completed();
         delete sa;
     }
-}
 
-void Animate::DeleteCurrent(void* ptr) {
-    auto an = ActiveAnimations.find(ptr);
-    if (an != ActiveAnimations.end()) {
-        delete an->second;
-        ActiveAnimations.erase(an);
-    }
 
-    auto an2 = ActiveSafeAnimations.find(ptr);
-    if (an2 != ActiveSafeAnimations.end()) {
-
-        SafeAnimation* animation = an2->second;
-
-        auto it = ActiveSafeAnimationsLinks.find(const_cast<Instance*>(animation->LinkedTo));
-        if (it != ActiveSafeAnimationsLinks.end()) {
-            for (int i = 0; i < it->second.size(); i++) {
-                if (it->second[i] == ptr) {
-                    it->second.erase(it->second.begin() + i);
-                    break;
-                }
-            }
+    for (auto it = Gradients::ActiveAnimations.begin(); it != Gradients::ActiveAnimations.end();) {
+        if (it->second.Update()) {
+            it = Gradients::ActiveAnimations.erase(it);
+        } else {
+            it++;
         }
-
-        delete animation;
-        ActiveSafeAnimations.erase(an2);
     }
 }
-
-SIMPLEUI_CORE::Vector2 GetTextOffset(TextAnchorEnum anchor) {
-	float offsetX{};
-	float offsetY{};
-
-	switch (anchor) {
-	case TextAnchorEnum::N: { offsetX = 0.5; offsetY = 0; break; }
-	case TextAnchorEnum::NE: { offsetX = 1; offsetY = 0; break; }
-	case TextAnchorEnum::E: { offsetX = 1; offsetY = 0.5; break; }
-	case TextAnchorEnum::SE: { offsetX = 1; offsetY = 1; break; }
-	case TextAnchorEnum::S: { offsetX = 0.5; offsetY = 1; break; }
-	case TextAnchorEnum::SW: { offsetX = 0; offsetY = 1; break; }
-	case TextAnchorEnum::W: { offsetX = 0; offsetY = 0.5; break; }
-	case TextAnchorEnum::NW: { offsetX = 0; offsetY = 0; break; }
-	default: { offsetX = 0.5; offsetY = 0.5; };
-	}
-
-	return { offsetX, offsetY };
-}
-
-SIMPLEUI_CORE::Vector3 GetTextCFrame(const char* text, FT_TextManagement::FT_Font& font, 
-	SIMPLEUI_CORE::Rectangle rec, TextAnchorEnum anchor, int maxTextSize, int Spacing) {
-	if (maxTextSize < 0 or maxTextSize > rec.height) maxTextSize = rec.height;
-
-	int endX{};
-	int endY{};
-	float endSize = 1;
-	float sizeMax = maxTextSize;
-	SpecialVector2 textSize{};
-
-	while (endSize < sizeMax) {
-		float middle = (endSize + sizeMax + 1) / 2;
-		textSize = MeasureTextEx(font, text, middle, Spacing);
-		if (textSize.x <= rec.width and textSize.y <= rec.height) endSize = middle;
-		else sizeMax = middle - 1;
-	}
-
-	if (endSize > maxTextSize) endSize = maxTextSize;
-	SIMPLEUI_CORE::Vector2 ofst = GetTextOffset(anchor);
-	float offsetX = ofst.x;
-	float offsetY = ofst.y;
-
-	endX = offsetX * (rec.width - textSize.x); if (endX < 0) endX = 0;
-	endY = offsetY * (rec.height - textSize.y);  if (endY < 0) endY = 0;
-
-	return { (float)endX, (float)endY, (float)endSize };
-}
-
 
 //!////////////////////////////////////////////////////////////
 //!                  ADDITIONAL CLASSES PART                 //
@@ -1711,10 +1862,16 @@ void Instance::BasicCloneOperation(Instance* copyfrom) {
 
     updateWhenWillBeVisible = true;
     SIMPLEUI_CONTEXT::sceneDirty = true;
-
-    this->UniqueID = SIMPLEUI_CONTEXT::currentUniqueObjectID++;
-    SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
-
+    
+    if (SIMPLEUI_CONTEXT::freeIDs.empty()) {
+        this->UniqueID = SIMPLEUI_CONTEXT::currentUniqueObjectID++;
+        SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+    } else {
+        this->UniqueID = SIMPLEUI_CONTEXT::freeIDs.back();
+        SIMPLEUI_CONTEXT::freeIDs.pop_back();
+        SIMPLEUI_CONTEXT::deletedObjectsByID[this->UniqueID] = 0;
+    }
+    
     if (!copyfrom) return;
 
     for (Instance* c : copyfrom->Children) {
@@ -1722,8 +1879,15 @@ void Instance::BasicCloneOperation(Instance* copyfrom) {
     }
 }
 
-Instance::Instance(bool a) : UniqueID(SIMPLEUI_CONTEXT::currentUniqueObjectID++), __ParentObject(true) {
-    SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+Instance::Instance(bool a) : __ParentObject(true) {
+    if (SIMPLEUI_CONTEXT::freeIDs.empty()) {
+        this->UniqueID = SIMPLEUI_CONTEXT::currentUniqueObjectID++;
+        SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+    } else {
+        this->UniqueID = SIMPLEUI_CONTEXT::freeIDs.back();
+        SIMPLEUI_CONTEXT::freeIDs.pop_back();
+        SIMPLEUI_CONTEXT::deletedObjectsByID[this->UniqueID] = 0;
+    }
 }
 
 bool Instance::HasEvent(EventType t) const {
@@ -1918,9 +2082,17 @@ void Instance::DeleteAllChildren() {
 	}
 }
 
-Instance::Instance(Instance* p) : Parent(this), UniqueID(SIMPLEUI_CONTEXT::currentUniqueObjectID++) {
+Instance::Instance(Instance* p) : Parent(this) {
 	SIMPLEUI_CONTEXT::sceneDirty = true;
-	SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+
+	if (SIMPLEUI_CONTEXT::freeIDs.empty()) {
+        this->UniqueID = SIMPLEUI_CONTEXT::currentUniqueObjectID++;
+        SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+    } else {
+        this->UniqueID = SIMPLEUI_CONTEXT::freeIDs.back();
+        SIMPLEUI_CONTEXT::freeIDs.pop_back();
+        SIMPLEUI_CONTEXT::deletedObjectsByID[this->UniqueID] = 0;
+    }
 
 	Parent = p;
 }
@@ -3711,7 +3883,7 @@ void TextLabel::updateTexture() {
         if (Text.size()) {
             float w = std::ceil(textSizeOnTexture.x * TextTextureUpdateAspect);
             float h = std::ceil(textSizeOnTexture.y * TextTextureUpdateAspect);
-            cachedText = LoadRenderTextureOnAtlas(w, h);
+            cachedText = LoadRenderTextureOnAtlas(w, h, false);
             if (cachedText.id == 0 or !cachedText.currentAtlas) {
                 allocFailed = true;
             } else {
@@ -4002,7 +4174,7 @@ void TextBox::updateTexture() {
         if (cachedText.id != 0) {
             UnloadTextureFromAtlas(cachedText);
         }
-        cachedText = LoadRenderTextureOnAtlas(reqX * TextTextureUpdateAspect, reqY * TextTextureUpdateAspect);
+        cachedText = LoadRenderTextureOnAtlas(reqX * TextTextureUpdateAspect, reqY * TextTextureUpdateAspect, false);
         lastNewSize = SIMPLEUI_CORE::Vector2{ reqX * TextTextureUpdateAspect, reqY * TextTextureUpdateAspect };
     }
 
@@ -4937,7 +5109,7 @@ void TextBox::Update(bool posOrSizeChanged) {
     if (c) SIMPLEUI_CONTEXT::PopClip();
 };
 
-size_t TextBox::Size() {
+size_t TextBox::size() {
     return charOffsets.size();
 }
 
@@ -5004,13 +5176,13 @@ void ImageLabel::updImg() {
 
     if (UseAtlas) {
         if (tex.id == 0 and imageIfMemory.data and currentPair.empty()) {
-            tex = LoadTextureOnAtlas(imageIfMemory);
+            tex = LoadTextureOnAtlas(imageIfMemory, true);
             sizeOnAtlas = tex.size;
         } else if (tex.id != 0 and imageIfMemory.data and currentPair.empty()) {
             if ((sizeOnAtlas.x < imageIfMemory.width or sizeOnAtlas.y < imageIfMemory.height)) {
                 UnloadTextureFromAtlas(tex);
 
-                tex = LoadTextureOnAtlas(imageIfMemory);
+                tex = LoadTextureOnAtlas(imageIfMemory, true);
                 sizeOnAtlas = tex.size;
             } else {
                 if (tex.currentAtlas) {
@@ -5358,8 +5530,56 @@ TextureLabel* TextureLabel::New(Instance* parent) {
 //!              MANAGEMENT FUNCTIONS PART                   //
 //!////////////////////////////////////////////////////////////
 
+SIMPLEUI_CORE::Vector2 GetTextOffset(TextAnchorEnum anchor) {
+	float offsetX{};
+	float offsetY{};
+
+	switch (anchor) {
+	case TextAnchorEnum::N: { offsetX = 0.5; offsetY = 0; break; }
+	case TextAnchorEnum::NE: { offsetX = 1; offsetY = 0; break; }
+	case TextAnchorEnum::E: { offsetX = 1; offsetY = 0.5; break; }
+	case TextAnchorEnum::SE: { offsetX = 1; offsetY = 1; break; }
+	case TextAnchorEnum::S: { offsetX = 0.5; offsetY = 1; break; }
+	case TextAnchorEnum::SW: { offsetX = 0; offsetY = 1; break; }
+	case TextAnchorEnum::W: { offsetX = 0; offsetY = 0.5; break; }
+	case TextAnchorEnum::NW: { offsetX = 0; offsetY = 0; break; }
+	default: { offsetX = 0.5; offsetY = 0.5; };
+	}
+
+	return { offsetX, offsetY };
+}
+
+SIMPLEUI_CORE::Vector3 GetTextCFrame(const char* text, FT_TextManagement::FT_Font& font, 
+	SIMPLEUI_CORE::Rectangle rec, TextAnchorEnum anchor, int maxTextSize, int Spacing) {
+	if (maxTextSize < 0 or maxTextSize > rec.height) maxTextSize = rec.height;
+
+	int endX{};
+	int endY{};
+	float endSize = 1;
+	float sizeMax = maxTextSize;
+	SpecialVector2 textSize{};
+
+	while (endSize < sizeMax) {
+		float middle = (endSize + sizeMax + 1) / 2;
+		textSize = MeasureTextEx(font, text, middle, Spacing);
+		if (textSize.x <= rec.width and textSize.y <= rec.height) endSize = middle;
+		else sizeMax = middle - 1;
+	}
+
+	if (endSize > maxTextSize) endSize = maxTextSize;
+	SIMPLEUI_CORE::Vector2 ofst = GetTextOffset(anchor);
+	float offsetX = ofst.x;
+	float offsetY = ofst.y;
+
+	endX = offsetX * (rec.width - textSize.x); if (endX < 0) endX = 0;
+	endY = offsetY * (rec.height - textSize.y);  if (endY < 0) endY = 0;
+
+	return { (float)endX, (float)endY, (float)endSize };
+}
+
 void SIMPLEUI_CONTEXT::CollectDeadObjects() {
     for (int i = 0; i < WillDelete.size(); i++) {
+        // SIMPLEUI_CONTEXT::freeIDs.push_back(WillDelete[i]->UniqueID);
         delete WillDelete[i];
     }
 
@@ -5382,10 +5602,10 @@ void Delete(Instance* ptr) {
 	auto it = Animate::ActiveSafeAnimationsLinks.find(ptr);
 	if (it != Animate::ActiveSafeAnimationsLinks.end()) {
 		while (it->second.size()) {
-			Animate::DeleteCurrent(it->second[0]);
+			Animate::StopAnimation(it->second[0]);
 		}
 
-		Animate::ActiveSafeAnimationsLinks.erase(ptr);
+		Animate::ActiveSafeAnimationsLinks.erase(it);
 	}
 
 	auto it2 = SIMPLEUI_CONTEXT::SafeActiveSignals.find(ptr);
@@ -5394,7 +5614,7 @@ void Delete(Instance* ptr) {
 			delete sig;
 		}
 
-		SIMPLEUI_CONTEXT::SafeActiveSignals.erase(ptr);
+		SIMPLEUI_CONTEXT::SafeActiveSignals.erase(it2);
 	}
 
 	ptr->SetParent(nullptr);
@@ -5427,7 +5647,7 @@ void DrawFrame(Instance* StartInstance) {
         if (SIMPLEUI_CORE::g.needsGpuReload and SDL_GL_GetCurrentContext()) {
             SIMPLEUI_CORE::g.needsGpuReload = false;
 			
-            SIMPLEUI_CONTEXT::rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_CONTEXT::rectangleRoundnessShaderVertexBytes, SIMPLEUI_CONTEXT::rectangleRoundnessShaderFragmentBytes);
+            SIMPLEUI_CONTEXT::rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
             SIMPLEUI_CONTEXT::currentCustomShader = -1;
 
             while (!SIMPLEUI_CONTEXT::AtlasArray.empty()) {
@@ -6293,7 +6513,7 @@ void SUI_LoadPendings() {
 		SIMPLEUI_THROW("default font not found, expected Fonts/RobotoMono.ttf beside the executable");
 	}
 
-	SIMPLEUI_CONTEXT::rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_CONTEXT::rectangleRoundnessShaderVertexBytes, SIMPLEUI_CONTEXT::rectangleRoundnessShaderFragmentBytes); // Basic shader
+	SIMPLEUI_CONTEXT::rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
 
 	for (auto& tup : SIMPLEUI_CONTEXT::queuedFonts) {
 		CreateFont(std::get<0>(tup), std::get<1>(tup), std::get<2>(tup));
@@ -6306,7 +6526,7 @@ void SUI_LoadPendings() {
 	SIMPLEUI_CONTEXT::queuedFontsV.clear();
 
 	for (auto& pair : SIMPLEUI_CONTEXT::pendingImages) {
-		AtlasTexture tex = LoadTextureOnAtlas(pair.second);
+		AtlasTexture tex = LoadTextureOnAtlas(pair.second, true);
 		SIMPLEUI_CONTEXT::loadedImages.insert({ pair.first, {pair.second, tex} });
 	}
 	SIMPLEUI_CONTEXT::pendingImages.clear();

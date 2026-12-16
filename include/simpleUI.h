@@ -35,7 +35,6 @@ Use these cmake options to manage project behaviour:
 //															//
 // Realize basic layout system								//
 // Padding system											//
-// Context state to contain unlimited quantity of windows	//
 // Text Alignment											//
 // Additional keybinds for TextBox (like Ctrl+A)			//
 // Safe object handlers 									//

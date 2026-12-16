@@ -30,7 +30,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 else()
-    set(CMAKE_CXX_FLAGS_RELEASE "-g -O0") #-O2 -DNDEBUG
+    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
 endif()
 
 option(EXCLUDE_SIMPLEUI_EXTENSION "Include simpleUI extension to project" OFF)

@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License">
 </p>
 
-A lightweight, high-performance, hardware-accelerated C++ user interface library built on top of OpenGL and glad for Windows and Linux systems. It features a complete hierarchical object tree, optimized text rendering, runtime texture atlases, an advanced event system, and a GPU-instanced batcher.
+A lightweight, high-performance, hardware-accelerated C++ user interface library built on top of OpenGL and glad for Windows, Linux and Android systems. It features a complete hierarchical object tree, optimized text rendering, runtime texture atlases, an advanced event system, and a GPU-instanced batcher.
 
 <div align="center">
     <sub><i>Both scenes below are rendered natively in simpleUI</i></sub>

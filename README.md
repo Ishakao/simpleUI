@@ -23,6 +23,9 @@
     <li><strong>Optimization:</strong> This library contains a huge number of optimizations, and even a large project can produce thousands of FPS.</li>
     <li><strong>Efficient Event System:</strong> Optimized detection and spatial filtering for interactive elements under the cursor.</li>
     <li><strong>Animations (including a lot of math functions), Changed Signals and Tasks.</li>
+	<li><strong>Gradients with almost unlimited keyframes quantity.</li>
+	<li><strong>Multicontextuality and embedded mode.</li>
+	<li><strong>GL ES 3.0 support, android support</li>
 </ul>
 
 <h2>Dependencies</h2>
@@ -47,10 +50,12 @@
 #include <simpleUI.h>
 
 int main() {
+	int context = CreateSimpleUIContext();
+	SetSimpleUIContext(context);
+
 	Instance* Root = GetRoot();
 
-    CreateFont("segoe", "Fonts/segoeui.ttf", 64);
-	LoadImage("bg_image", "textures/test.jpg"); // add your image path cuz textures was not in simpleUI repo
+	LoadImage("bg_image", "textures/test.jpg"); // add your path to the texture
 
 	ImageLabel* Background = ImageLabel::New(Root);
 	Background->Size = { 1,1 };
@@ -64,7 +69,6 @@ int main() {
 	Tryf1f2->Position = { 0.5, 0 };
 	Tryf1f2->SizeOffset = { 500, 0 };
 	Tryf1f2->Size.y = 0.07;
-	Tryf1f2->FontFace = "segoe";
 	Tryf1f2->Text = " Try F1 and F2 binds "; 
 	Tryf1f2->TextColor = { 224, 244, 244, 255 };
 	Tryf1f2->TextTransparency = 0.7;
@@ -75,7 +79,6 @@ int main() {
 	Hello->Position = { 0.5, 0.5 };
 	Hello->PositionOffset = { -200, 0 };
 	Hello->SizeOffset = { 340, 80 };
-	Hello->FontFace = "segoe";
 	Hello->Text = " Hello "; 
 	Hello->Roundness = 0.2;
 	Hello->Active = true;
@@ -108,7 +111,6 @@ int main() {
 	World->Position = { 0.5, 0.5 };
 	World->PositionOffset = { 200, 0 };
 	World->SizeOffset = { 340, 80 };
-	World->FontFace = "segoe";
 	World->Text = "";
 	World->PlaceholderText = " World ";
 	World->MaxSymbols = 10;
@@ -133,11 +135,12 @@ int main() {
 	});
 	World->AddEvent(TEXT_CHANGED, [World](Instance* th) { std::cout << !World->Text << std::endl; });
 
-	SIMPLEUI_CONTEXT::ALLOW_FPS = true; // Allows to show FPS label on F1
-	SIMPLEUI_CONTEXT::ALLOW_DEBUG = true; // Allows to show debug menu on F2
+	GetCurrentContext()->ALLOW_FPS = true; // Allows to show FPS label on F1
+	GetCurrentContext()->ALLOW_DEBUG = true; // Allows to show debug menu on F2
 
-	SIMPLEUI_CONTEXT::SetMinimalWindowSize(600, 400);
+	GetCurrentContext()->SetMinimalWindowSize(600, 400);
 	StartNewWindow(Root, { 1200, 800, -1 }, "Test program", "textures/test.jpg", FLAG_WINDOW_RESIZABLE);
+	DeleteSimpleUIContext(context);
 }
 ```
 

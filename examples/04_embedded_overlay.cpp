@@ -98,6 +98,9 @@ int main() {
     GLint angleLoc = glGetUniformLocation(prog, "uAngle");
     GLint aspectLoc = glGetUniformLocation(prog, "uAspect");
 
+    int context = CreateSimpleUIContext();
+    SetSimpleUIContext(context);
+
     if (!SUI_InitEmbedded(window, winW, winH)) {
         glDeleteProgram(prog);
         glDeleteBuffers(1, &vbo);
@@ -108,7 +111,7 @@ int main() {
         return 1;
     }
 
-    SIMPLEUI_CONTEXT::ALLOW_FPS = true;
+    GetCurrentContext()->ALLOW_FPS = true;
     Instance* root = GetRoot();
 
     bool spinning = true;
@@ -230,7 +233,7 @@ int main() {
                 running = false;
             }
             if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-                if (SIMPLEUI_CONTEXT::higherObject == nullptr) {
+                if (GetCurrentContext()->HigherObject == nullptr) {
                     bgIndex = (bgIndex + 1) % 3;
                 }
             }
@@ -270,6 +273,8 @@ int main() {
     }
 
     SUI_ShutdownEmbedded();
+    DeleteSimpleUIContext(context);
+
     glDeleteProgram(prog);
     glDeleteBuffers(1, &vbo);
     glDeleteVertexArrays(1, &vao);

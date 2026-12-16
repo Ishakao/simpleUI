@@ -353,9 +353,9 @@ void GraphBuilder::Draw() {
 
     SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
     if (b.x + b.width + BorderThickness < 0
-        or b.x - BorderThickness > SIMPLEUI_CONTEXT::winWidth
+        or b.x - BorderThickness > GetCurrentContext()->winWidth
         or b.y + b.height + BorderThickness < 0
-        or b.y - BorderThickness > SIMPLEUI_CONTEXT::winHeight) {
+        or b.y - BorderThickness > GetCurrentContext()->winHeight) {
         return;
     }
 
@@ -533,7 +533,7 @@ void ToggleSwitcher::_setValue(bool v) {
 }
 
 void ToggleSwitcher::checkClick() {
-    if (Enabled and Active and IsMouseButtonPressed(ButtonType) and PointInObject(SIMPLEUI_CONTEXT::mousePosition)) {
+    if (Enabled and Active and IsMouseButtonPressed(ButtonType) and PointInObject(GetCurrentContext()->mousePosition)) {
         bool canBePressed = EECenterAllowed();
 
         if (canBePressed) {
@@ -550,8 +550,8 @@ void ToggleSwitcher::checkClick() {
                 float px = RealPos.x + Origin.x * RealSize.x + OriginOffset.x;
                 float py = RealPos.y + Origin.y * RealSize.y + OriginOffset.y;
 
-                float mx = SIMPLEUI_CONTEXT::mousePosition.x;
-                float my = SIMPLEUI_CONTEXT::mousePosition.y;
+                float mx = GetCurrentContext()->mousePosition.x;
+                float my = GetCurrentContext()->mousePosition.y;
 
                 if (RealRotation != 0.0f) {
                     float sn = sinf(-RealRotation * DEG2RAD);
@@ -599,9 +599,9 @@ void ToggleSwitcher::Draw() {
 
         SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
         if (b.x + b.width + BorderThickness < 0
-            or b.x - BorderThickness > SIMPLEUI_CONTEXT::winWidth
+            or b.x - BorderThickness > GetCurrentContext()->winWidth
             or b.y + b.height + BorderThickness < 0
-            or b.y - BorderThickness > SIMPLEUI_CONTEXT::winHeight) {
+            or b.y - BorderThickness > GetCurrentContext()->winHeight) {
             return;
         }
 
@@ -628,11 +628,11 @@ void ToggleSwitcher::Draw() {
 }
 
 void ToggleSwitcher::Update(bool posOrSizeChanged) {
-    if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
-    lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+    if (lastUpdateFrame == GetCurrentContext()->framesSinceStart) return;
+    lastUpdateFrame = GetCurrentContext()->framesSinceStart;
 
     if (lastVisible != Visible) {
-        SIMPLEUI_CONTEXT::sceneDirty = true;
+        GetCurrentContext()->sceneDirty = true;
         lastVisible = Visible;
     }
 
@@ -649,13 +649,13 @@ void ToggleSwitcher::Update(bool posOrSizeChanged) {
 
     if (!events.empty()) {
         EventHandler();
-        if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
+        if (GetCurrentContext()->deletedObjectsByID[UniqueID]) return;
     }
 
     if (posOrSizeChanged or posOrSizeChangedResult or updateWhenWillBeVisible or Rotation != lastRotation) {
         UpdateRealObject2Dsize();
         UpdateRealObject2Dposition();
-        lastFrameUpdatedRealProps = SIMPLEUI_CONTEXT::framesSinceStart;
+        lastFrameUpdatedRealProps = GetCurrentContext()->framesSinceStart;
     }
 
     checkClick();
@@ -675,7 +675,7 @@ void ToggleSwitcher::Update(bool posOrSizeChanged) {
             {Origin.x * RealSize.x + OriginOffset.x, Origin.y * RealSize.y + OriginOffset.y}
         };
         
-        SIMPLEUI_CONTEXT::PushClip(clip);
+        GetCurrentContext()->PushClip(clip);
     }
 
     for (int i = 0; i < Children.size(); i++) {
@@ -683,7 +683,7 @@ void ToggleSwitcher::Update(bool posOrSizeChanged) {
         child->Update(tempRes);
     }
 
-    if (c) SIMPLEUI_CONTEXT::PopClip();
+    if (c) GetCurrentContext()->PopClip();
 }
 
 ToggleSwitcher* ToggleSwitcher::Clone() const {
@@ -724,7 +724,7 @@ void CheckBox::AnimateButton(button& b, bool value) {
 }
 
 void CheckBox::checkClick() {
-    if (Enabled and Active and IsMouseButtonPressed(ButtonType) and PointInObject(SIMPLEUI_CONTEXT::mousePosition)) {
+    if (Enabled and Active and IsMouseButtonPressed(ButtonType) and PointInObject(GetCurrentContext()->mousePosition)) {
         bool canBePressed = EECenterAllowed();
 
         if (!canBePressed) return;
@@ -741,8 +741,8 @@ void CheckBox::checkClick() {
             RealPos.y + Origin.y * RealSize.y + OriginOffset.y
         };
 
-        float mx = SIMPLEUI_CONTEXT::mousePosition.x;
-        float my = SIMPLEUI_CONTEXT::mousePosition.y;
+        float mx = GetCurrentContext()->mousePosition.x;
+        float my = GetCurrentContext()->mousePosition.y;
 
         if (Rotation != 0.0f) {
             float sn = sinf(-Rotation * DEG2RAD);
@@ -851,7 +851,7 @@ int CheckBox::AddItem(const std::string& Text, CheckBoxItemVisual Visual) {
         false,
         nullptr,
         Text,
-        SIMPLEUI_CONTEXT::BASIC_FONT_NAME,
+        GetCurrentContext()->BASIC_FONT_NAME,
         { 255,255,255,255 },
         Visual,
         {0,0},
@@ -967,9 +967,9 @@ void CheckBox::Draw() {
 
     SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
     if (b.x + b.width + BorderThickness < 0
-        or b.x - BorderThickness > SIMPLEUI_CONTEXT::winWidth
+        or b.x - BorderThickness > GetCurrentContext()->winWidth
         or b.y + b.height + BorderThickness < 0
-        or b.y - BorderThickness > SIMPLEUI_CONTEXT::winHeight) {
+        or b.y - BorderThickness > GetCurrentContext()->winHeight) {
         return;
     }
 
@@ -1056,11 +1056,11 @@ void CheckBox::Draw() {
 }
 
 void CheckBox::Update(bool posOrSizeChanged) {
-    if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
-    lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+    if (lastUpdateFrame == GetCurrentContext()->framesSinceStart) return;
+    lastUpdateFrame = GetCurrentContext()->framesSinceStart;
 
     if (lastVisible != Visible) {
-        SIMPLEUI_CONTEXT::sceneDirty = true;
+        GetCurrentContext()->sceneDirty = true;
         lastVisible = Visible;
     }
 
@@ -1077,13 +1077,13 @@ void CheckBox::Update(bool posOrSizeChanged) {
 
     if (!events.empty()) {
         EventHandler();
-        if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
+        if (GetCurrentContext()->deletedObjectsByID[UniqueID]) return;
     }
 
     if (posOrSizeChanged or posOrSizeChangedResult or updateWhenWillBeVisible or Rotation != lastRotation) {
         UpdateRealObject2Dsize();
         UpdateRealObject2Dposition();
-        lastFrameUpdatedRealProps = SIMPLEUI_CONTEXT::framesSinceStart;
+        lastFrameUpdatedRealProps = GetCurrentContext()->framesSinceStart;
     }
 
     checkClick();
@@ -1103,7 +1103,7 @@ void CheckBox::Update(bool posOrSizeChanged) {
             {Origin.x * RealSize.x + OriginOffset.x, Origin.y * RealSize.y + OriginOffset.y}
         };
         
-        SIMPLEUI_CONTEXT::PushClip(clip);
+        GetCurrentContext()->PushClip(clip);
     }
 
     for (int i = 0; i < Children.size(); i++) {
@@ -1111,7 +1111,7 @@ void CheckBox::Update(bool posOrSizeChanged) {
         child->Update(tempRes);
     }
 
-    if (c) SIMPLEUI_CONTEXT::PopClip();
+    if (c) GetCurrentContext()->PopClip();
 }
 
 CheckBox* CheckBox::Clone() const {

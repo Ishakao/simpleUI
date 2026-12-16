@@ -31,6 +31,9 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
 
 #include <vector>
 #include <iostream>
@@ -313,6 +316,11 @@ struct BlendState {
 	bool enabled;
 };
 
+struct QueuedEvent {
+    SDL_Event e;
+    std::string text;
+};
+
 struct GLStateBackup {
 	GLint program;
 	GLint vao;
@@ -393,6 +401,10 @@ struct Context {
 	bool keyPressed[SDL_SCANCODE_COUNT] = {};
 	std::deque<int> charQueue;
 
+	std::mutex eventMutex;
+	std::deque<QueuedEvent> pendingEvents;
+	Vector2 mousePos = { 0, 0 };
+
 	std::string clipboard;
 	uint64_t lastFrameTimeNS = 0;
 	float frameTime = 0.0f;
@@ -401,7 +413,15 @@ struct Context {
     bool ownsWindow = false;
 };
 
-inline Context g;
+inline std::unordered_map<SDL_WindowID, Context*> _windowOwners;
+inline std::mutex _contextCoreManagementMutex;
+inline std::atomic<int> _currentIncrementalCoreContextID = 0; 
+inline std::unordered_map<int, Context*> _CoreContexts;
+thread_local inline Context* _currentCoreContextPointer = nullptr;
+Context* GetCurrentCoreContext();
+int CreateCoreContext();
+void SetCoreContext(int);
+void DeleteCoreContext(int);
 
 void OrthoYDown(float* m, float w, float h);
 void OrthoYUp(float* m, float w, float h);

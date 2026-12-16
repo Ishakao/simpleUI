@@ -1,14 +1,15 @@
 #   General simpleUI projects build configuration
 #
 #   CMake envieronment creation flags:
-#   ^ -DGLES30=ON/OFF - swap between new 4.6 OpenGL and GL ES 3.0 for mobiles or Mac OS
-#   ^ -DEXCLUDE_SIMPLEUI_EXTENSION=ON/OFF - exclude extension with additional classes [check SUIextension.* files]
+#   -DGLES30=ON/OFF - swap between new 4.6 OpenGL and GL ES 3.0 for mobiles or Mac OS
+#   -DEXCLUDE_SIMPLEUI_EXTENSION=ON/OFF - exclude extension with additional classes [check SUIextension.* files]
+#   -DSIMPLEUI_TEST=ON/OFF - test mode for simpleui (runs tests on SUI work start)
 #
 #   Change this file only if you know how your changes will affect on build stage
 #
 
 cmake_minimum_required(VERSION 3.18)
-project(simpleUI_test LANGUAGES C CXX)
+project(simpleui_build LANGUAGES C CXX)
 
 get_property(SUI_MULTI GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 
@@ -29,10 +30,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 else()
-    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+    set(CMAKE_CXX_FLAGS_RELEASE "-g -O0") #-O2 -DNDEBUG
 endif()
 
 option(EXCLUDE_SIMPLEUI_EXTENSION "Include simpleUI extension to project" OFF)
+option(SIMPLEUI_TEST "Test flag for simpleUI (additional asserts and tests)" OFF)
 
 # Dependencies version tags here ⬇️ (I’m testing on these versions so compatibility issues may arise on others)
 set(HB_TAG "11.2.1" CACHE STRING "")
@@ -146,6 +148,7 @@ if(ANDROID)
         examples/01_basics_and_animations.cpp
         src/simpleUI.cpp
         src/SUIcore.cpp
+        src/SUIshader.cpp
     )
 
     if(NOT EXCLUDE_SIMPLEUI_EXTENSION)
@@ -153,21 +156,26 @@ if(ANDROID)
     endif()
     set(SUI_TARGET main)
 else()
-    add_executable(SIMPLEUI_TEST
+    add_executable(simpleui_build
         examples/01_basics_and_animations.cpp
         src/simpleUI.cpp
         src/SUIcore.cpp
+        src/SUIshader.cpp
     )
 
     if(NOT EXCLUDE_SIMPLEUI_EXTENSION)
-        target_sources(SIMPLEUI_TEST PRIVATE src/SUIextension.cpp)
+        target_sources(simpleui_build PRIVATE src/SUIextension.cpp)
     endif()
 
-    set(SUI_TARGET SIMPLEUI_TEST)
+    set(SUI_TARGET simpleui_build)
 endif()
 
 if(EXCLUDE_SIMPLEUI_EXTENSION)
     target_compile_definitions(${SUI_TARGET} PRIVATE EXCLUDE_SIMPLEUI_EXTENSION)
+endif()
+
+if (SIMPLEUI_TEST)
+    target_compile_definitions(${SUI_TARGET} PRIVATE SIMPLEUI_TEST)
 endif()
 
 sui_find(SUI_SDL3 REQUIRED SDL3-static SDL3-staticd SDL3 SDL3d)

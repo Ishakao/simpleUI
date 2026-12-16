@@ -59,8 +59,8 @@ void SIMPLEUI_CONTEXT::UpdateSignals() {
 }
 
 void SIMPLEUI_CONTEXT::SetWindowSize(int newW, int newH) {
-    SIMPLEUI_CONTEXT::changeWindowSize = SIMPLEUI_CORE::Vector2{ (float)newW, (float)newH };
-    SIMPLEUI_CONTEXT::changeWindowSizeB = true;
+    GetCurrentContext()->changeWindowSize = SIMPLEUI_CORE::Vector2{ (float)newW, (float)newH };
+    GetCurrentContext()->changeWindowSizeB = true;
 }
 
 void SIMPLEUI_CONTEXT::SetWindowPosition(int newX, int newY) {
@@ -68,23 +68,23 @@ void SIMPLEUI_CONTEXT::SetWindowPosition(int newX, int newY) {
 }
 
 void SIMPLEUI_CONTEXT::SetMinimalWindowSize(int newX, int newY) {
-    SIMPLEUI_CONTEXT::windowMinimalSize = SIMPLEUI_CORE::Vector2{ (float)newX, (float)newY };
+    GetCurrentContext()->windowMinimalSize = SIMPLEUI_CORE::Vector2{ (float)newX, (float)newY };
 }
 
 void SIMPLEUI_CONTEXT::ChangeWindowColor(SIMPLEUI_CORE::Color c) {
-    SIMPLEUI_CONTEXT::windowColor = c;
+    GetCurrentContext()->windowColor = c;
 }
 
 namespace SIMPLEUI_GRAPHICS_WRAPS {
 	void BeginShaderMode(SIMPLEUI_CORE::Shader shader) {
-		SIMPLEUI_CONTEXT::currentCustomShader = shader.id;
+		GetCurrentContext()->currentCustomShader = shader.id;
 		FlushRectanglesBatch();
 		SIMPLEUI_CORE::BeginShaderMode(shader);
 	}
 
 	void EndShaderMode() {
 		FlushRectanglesBatch();
-		SIMPLEUI_CONTEXT::currentCustomShader = -1;
+		GetCurrentContext()->currentCustomShader = -1;
 		SIMPLEUI_CORE::EndShaderMode();
 	}
 
@@ -109,11 +109,11 @@ namespace SIMPLEUI_GRAPHICS_WRAPS {
 	}
 
 	void StopClipping() {
-		SIMPLEUI_CONTEXT::clipping = false;
+		GetCurrentContext()->clipping = false;
 	}
 
 	void ResumeClipping() {
-		SIMPLEUI_CONTEXT::clipping = true;
+		GetCurrentContext()->clipping = true;
 	}
 
 	void DrawLineEx(SIMPLEUI_CORE::Vector2 s, SIMPLEUI_CORE::Vector2 e, 
@@ -181,11 +181,21 @@ namespace SIMPLEUI_GRAPHICS_WRAPS {
 //!                      ATLASES PART                        //
 //!////////////////////////////////////////////////////////////
 
-
 struct Atlas::AtlasImpl {
     std::vector<stbrp_node> nodes;
 	stbrp_context ctx;
 };
+
+void Atlas::queryDelete() {
+    secondsBeforeDeleting = 3;
+    GetCurrentContext()->AtlasesToDelete.insert(this);
+}
+
+void Atlas::cancelDelete() {
+    if (secondsBeforeDeleting == -1) return;
+    secondsBeforeDeleting = -1;
+    GetCurrentContext()->AtlasesToDelete.erase(this);
+}
 
 SIMPLEUI_CORE::Texture Atlas::texture() {
     if (pleaseGenerateMipmaps and Mipmaped) {
@@ -220,10 +230,38 @@ void Atlas::remove(AtlasTexture& t) {
             break;
         }
     }
+    
+    std::pair<int, int> s = {t.size.x, t.size.y};
+    std::pair<int, int> p = {t.position.x, t.position.y};
+
+    if (t.rectIfFreeSpace.x != -1) {
+        s = {t.rectIfFreeSpace.width, t.rectIfFreeSpace.height};
+        p = {t.rectIfFreeSpace.x, t.rectIfFreeSpace.y};
+    }
+
+    freeSpace.insert({
+        s,
+        p
+    });
+
+    t.rectIfFreeSpace = {-1,-1,-1,-1};
 
     if (textures.size() == 0) {
-        delete this;
+        queryDelete();
     }
+}
+
+SIMPLEUI_CORE::Rectangle Atlas::checkFreeSpace(int width, int height) {
+    for (auto it = freeSpace.lower_bound({width, height}); it != freeSpace.end(); it++) {
+        const auto& [size, pos] = *it;
+        if (size.second >= height) {
+            SIMPLEUI_CORE::Rectangle r = {pos.first, pos.second, size.first, size.second};
+            freeSpace.erase(it);
+            return r;
+        }
+    }
+
+    return {-1, -1, -1, -1};
 }
 
 void Atlas::copyFrom(const AtlasTexture& t, const SIMPLEUI_CORE::Texture& src) {
@@ -264,9 +302,19 @@ AtlasTexture Atlas::reserve(int w, int h) {
     stbrp_rect r{};
     r.w = w + padding * 2;
     r.h = h + padding * 2;
-    if (!stbrp_pack_rects(&impl->ctx, &r, 1)) return { 0 };
-    AtlasTexture att{ SIMPLEUI_CONTEXT::atlasTextureId++, { static_cast<float>(r.x + padding), static_cast<float>(r.y + padding) }, { static_cast<float>(w), static_cast<float>(h) }, this };
+    if (!stbrp_pack_rects(&impl->ctx, &r, 1)) {
+        SIMPLEUI_CORE::Rectangle rec = checkFreeSpace(w, h);
+        if (rec.x == -1) return {0};
+
+        AtlasTexture att{ GetCurrentContext()->atlasTextureId++, { static_cast<float>(rec.x), static_cast<float>(rec.y) }, { static_cast<float>(w), static_cast<float>(h) }, this, rec };
+        textures.push_back(att);
+        cancelDelete();
+        return att;
+    }
+
+    AtlasTexture att{ GetCurrentContext()->atlasTextureId++, { static_cast<float>(r.x + padding), static_cast<float>(r.y + padding) }, { static_cast<float>(w), static_cast<float>(h) }, this };
     textures.push_back(att);
+    cancelDelete();
     return att;
 }
 
@@ -289,7 +337,16 @@ AtlasTexture Atlas::add(const SIMPLEUI_CORE::Image& img) {
     r.w = img.width + padding * 2;
     r.h = img.height + padding * 2;
     if (!stbrp_pack_rects(&impl->ctx, &r, 1)) {
-        return {};
+        SIMPLEUI_CORE::Rectangle rec = checkFreeSpace(img.width, img.height);
+        if (rec.x == -1) return {0};
+
+        SIMPLEUI_CORE::UpdateTextureRec(tex.texture, { static_cast<float>(rec.x), static_cast<float>(rec.y), static_cast<float>(img.width), static_cast<float>(img.height) }, img.data);
+        pleaseGenerateMipmaps = true;
+
+        AtlasTexture att{ GetCurrentContext()->atlasTextureId++, { static_cast<float>(rec.x), static_cast<float>(rec.y) }, { static_cast<float>(img.width), static_cast<float>(img.height) }, this, rec };
+        textures.push_back(att);
+        cancelDelete();
+        return att;
     }
 
     int x = r.x + padding;
@@ -298,8 +355,9 @@ AtlasTexture Atlas::add(const SIMPLEUI_CORE::Image& img) {
     SIMPLEUI_CORE::UpdateTextureRec(tex.texture, { static_cast<float>(x), static_cast<float>(y), static_cast<float>(img.width), static_cast<float>(img.height) }, img.data);
     pleaseGenerateMipmaps = true;
 
-    AtlasTexture att{ SIMPLEUI_CONTEXT::atlasTextureId++, { static_cast<float>(x), static_cast<float>(y) }, { static_cast<float>(img.width), static_cast<float>(img.height) }, this };
+    AtlasTexture att{ GetCurrentContext()->atlasTextureId++, { static_cast<float>(x), static_cast<float>(y) }, { static_cast<float>(img.width), static_cast<float>(img.height) }, this };
     textures.push_back(att);
+    cancelDelete();
     return att;
 }
 
@@ -310,13 +368,22 @@ AtlasTexture Atlas::add(int width, int height) {
     stbrp_rect r{};
     r.w = width + padding * 2;
     r.h = height + padding * 2;
-    if (!stbrp_pack_rects(&impl->ctx, &r, 1)) return { 0 };
+    if (!stbrp_pack_rects(&impl->ctx, &r, 1)) {
+        SIMPLEUI_CORE::Rectangle rec = checkFreeSpace(width, height);
+        if (rec.x == -1) return {0};
+
+        AtlasTexture att{ GetCurrentContext()->atlasTextureId++, { static_cast<float>(rec.x), static_cast<float>(rec.y) }, { static_cast<float>(width), static_cast<float>(height) }, this, rec };
+        textures.push_back(att);
+        cancelDelete();
+        return att;
+    }
 
     int x = r.x + padding;
     int y = r.y + padding;
 
-    AtlasTexture att{ SIMPLEUI_CONTEXT::atlasTextureId++, { static_cast<float>(x), static_cast<float>(y) }, { static_cast<float>(width), static_cast<float>(height) }, this };
+    AtlasTexture att{ GetCurrentContext()->atlasTextureId++, { static_cast<float>(x), static_cast<float>(y) }, { static_cast<float>(width), static_cast<float>(height) }, this };
     textures.push_back(att);
+    cancelDelete();
     return att;
 }
 
@@ -332,25 +399,25 @@ Atlas::Atlas(int size, bool m, int pad) : Mipmaped(m), padding(pad) {
         SIMPLEUI_CORE::SetTextureWrap(tex.texture, SIMPLEUI_CORE::WRAP_CLAMP);
         std::cout << BLUE_ANSI << "Loaded new render texture for atlas (" << size << "x" << size << ")" << DEFAULT_ANSI << std::endl;
         stbrp_init_target(&impl->ctx, size, size, impl->nodes.data(), (int)impl->nodes.size());
-        SIMPLEUI_CONTEXT::AtlasArray.push_back(this);
+        GetCurrentContext()->AtlasArray.push_back(this);
     } else {
         std::cout << RED_ANSI << "Cannot load atlas with size " << size << "x" << size << DEFAULT_ANSI << std::endl;
     }
 }
 
 Atlas::~Atlas() {
+    SIMPLEUI_CONTEXT* c = GetCurrentContext();
+    c->AtlasesToDelete.erase(this);
+    if (c->GlyphAtlas == this) c->GlyphAtlas = nullptr;
+
     std::cout << YELLOW_ANSI << "Unloaded atlas [" << tex.id << "] (" << tex.texture.width << "x" << tex.texture.height << ")" << DEFAULT_ANSI << std::endl;
 
     if (impl) delete impl;
 
     SIMPLEUI_CORE::UnloadRenderTexture(tex);
 
-    for (int i = 0; i < SIMPLEUI_CONTEXT::AtlasArray.size(); i++) {
-        if (SIMPLEUI_CONTEXT::AtlasArray[i] == this) {
-            SIMPLEUI_CONTEXT::AtlasArray.erase(SIMPLEUI_CONTEXT::AtlasArray.begin() + i);
-            break;
-        }
-    }
+    auto& arr = c->AtlasArray;
+    arr.erase(std::remove(arr.begin(), arr.end(), this), arr.end());
 }
 
 bool BeginAtlasDraw(const AtlasTexture& t) {
@@ -359,7 +426,7 @@ bool BeginAtlasDraw(const AtlasTexture& t) {
 	int reqW = static_cast<int>(std::ceilf(t.size.x));
 	int reqH = static_cast<int>(std::ceilf(t.size.y));
 
-	auto& scratch = SIMPLEUI_CONTEXT::atlasScratch;
+	auto& scratch = GetCurrentContext()->atlasScratch;
 	if (!scratch.id or scratch.texture.width < reqW or scratch.texture.height < reqH) {
 		int newW = std::max(reqW, scratch.texture.width);
 		int newH = std::max(reqH, scratch.texture.height);
@@ -383,8 +450,8 @@ void EndAtlasDraw(const AtlasTexture& t) {
 	SIMPLEUI_GRAPHICS_WRAPS::EndTextureMode();
 	SIMPLEUI_GRAPHICS_WRAPS::ResumeClipping();
 
-	if (t.id and t.currentAtlas and SIMPLEUI_CONTEXT::atlasScratch.id) {
-		t.currentAtlas->copyFrom(t, SIMPLEUI_CONTEXT::atlasScratch.texture);
+	if (t.id and t.currentAtlas and GetCurrentContext()->atlasScratch.id) {
+		t.currentAtlas->copyFrom(t, GetCurrentContext()->atlasScratch.texture);
 	}
 }
 
@@ -392,7 +459,7 @@ AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, bool mipmaped
     if (image.width <= 0 or image.height <= 0) return {};
 	if (sizeOfAtlas > MAX_TEXTURE_LIMIT or image.width > MAX_TEXTURE_LIMIT or image.height > MAX_TEXTURE_LIMIT) return {};
 	
-	for (Atlas* atlas : SIMPLEUI_CONTEXT::AtlasArray) {
+	for (Atlas* atlas : GetCurrentContext()->AtlasArray) {
         if (mipmaped != atlas->Mipmaped) continue;
 		AtlasTexture t = atlas->add(image);
 		if (t.id) return t;
@@ -422,7 +489,7 @@ AtlasTexture LoadRenderTextureOnAtlas(int width, int height, bool mipmaped, int 
     if (width <= 0 or height <= 0) return {};
 	if (sizeOfAtlas > MAX_TEXTURE_LIMIT or width > MAX_TEXTURE_LIMIT or height > MAX_TEXTURE_LIMIT) return {};
 
-	for (Atlas* atlas : SIMPLEUI_CONTEXT::AtlasArray) {
+	for (Atlas* atlas : GetCurrentContext()->AtlasArray) {
         if (mipmaped != atlas->Mipmaped) continue;
 		AtlasTexture t = atlas->add(width, height);
 		if (t.id) return t;
@@ -457,79 +524,79 @@ void UnloadTextureFromAtlas(AtlasTexture& t) {
 }
 
 void LoadImage(const std::string& name, const std::string& path) {
-	SIMPLEUI_CONTEXT::imagesLoadingMtx.lock();
+	GetCurrentContext()->imagesLoadingMtx.lock();
 
 	if (SIMPLEUI_CORE::IsWindowReady()) {
 		SIMPLEUI_CORE::Image img = SIMPLEUI_CORE::LoadImage(path.c_str());
 		AtlasTexture tex = LoadTextureOnAtlas(img, true);
-		SIMPLEUI_CONTEXT::loadedImages.insert({ name, {img, tex} });
+		GetCurrentContext()->loadedImages.insert({ name, {img, tex} });
 	} else {
-		if (SIMPLEUI_CONTEXT::pendingImages.find(name) != SIMPLEUI_CONTEXT::pendingImages.end()) {
-			SIMPLEUI_CONTEXT::imagesLoadingMtx.unlock();
+		if (GetCurrentContext()->pendingImages.find(name) != GetCurrentContext()->pendingImages.end()) {
+			GetCurrentContext()->imagesLoadingMtx.unlock();
 			std::cout << YELLOW_ANSI << "Image: " << name << " already exists" << DEFAULT_ANSI << std::endl;
 			return;
 		}
 
 		SIMPLEUI_CORE::Image img = SIMPLEUI_CORE::LoadImage(path.c_str());
 		if (!img.data) {
-			SIMPLEUI_CONTEXT::imagesLoadingMtx.unlock();
+			GetCurrentContext()->imagesLoadingMtx.unlock();
 			std::cout << YELLOW_ANSI << "Image: " << name << " error while loading" << DEFAULT_ANSI << std::endl;
 			return;
 		}
 
-		SIMPLEUI_CONTEXT::pendingImages.insert({ name, img });
+		GetCurrentContext()->pendingImages.insert({ name, img });
 	}
 
-	SIMPLEUI_CONTEXT::imagesLoadingMtx.unlock();
+	GetCurrentContext()->imagesLoadingMtx.unlock();
 }
 
 void UnloadImage(const std::string& name) {
-	SIMPLEUI_CONTEXT::imagesLoadingMtx.lock();
+	GetCurrentContext()->imagesLoadingMtx.lock();
 
-	auto it = SIMPLEUI_CONTEXT::loadedImages.find(name);
-	if (it != SIMPLEUI_CONTEXT::loadedImages.end()) {
+	auto it = GetCurrentContext()->loadedImages.find(name);
+	if (it != GetCurrentContext()->loadedImages.end()) {
 		SIMPLEUI_CORE::UnloadImage(it->second.first);
 		UnloadTextureFromAtlas(it->second.second);
-		SIMPLEUI_CONTEXT::loadedImages.erase(it);
+		GetCurrentContext()->loadedImages.erase(it);
 	}
 
-	auto it1 = SIMPLEUI_CONTEXT::pendingImages.find(name);
-	if (it1 != SIMPLEUI_CONTEXT::pendingImages.end()) {
+	auto it1 = GetCurrentContext()->pendingImages.find(name);
+	if (it1 != GetCurrentContext()->pendingImages.end()) {
 		SIMPLEUI_CORE::UnloadImage(it1->second);
-		SIMPLEUI_CONTEXT::pendingImages.erase(it1);
+		GetCurrentContext()->pendingImages.erase(it1);
 	}
 
-	SIMPLEUI_CONTEXT::imagesLoadingMtx.unlock();
+	GetCurrentContext()->imagesLoadingMtx.unlock();
 }
 
-std::pair<SIMPLEUI_CORE::Image, AtlasTexture> getImage(const std::string& name) {
+std::pair<SIMPLEUI_CORE::Image, AtlasTexture> GetImage(const std::string& name) {
 	if (name == "") { return {}; }
 
-	SIMPLEUI_CONTEXT::imagesLoadingMtx.lock();
-	auto it = SIMPLEUI_CONTEXT::loadedImages.find(name);
-	if (it != SIMPLEUI_CONTEXT::loadedImages.end()) {
-		SIMPLEUI_CONTEXT::imagesLoadingMtx.unlock();
+	GetCurrentContext()->imagesLoadingMtx.lock();
+	auto it = GetCurrentContext()->loadedImages.find(name);
+	if (it != GetCurrentContext()->loadedImages.end()) {
+		GetCurrentContext()->imagesLoadingMtx.unlock();
 		return it->second;
 	}
 
-	auto it1 = SIMPLEUI_CONTEXT::pendingImages.find(name);
-	if (it1 != SIMPLEUI_CONTEXT::pendingImages.end()) {
-		SIMPLEUI_CONTEXT::imagesLoadingMtx.unlock();
+	auto it1 = GetCurrentContext()->pendingImages.find(name);
+	if (it1 != GetCurrentContext()->pendingImages.end()) {
+		GetCurrentContext()->imagesLoadingMtx.unlock();
 		return { it1->second, AtlasTexture{} };
 	}
-	SIMPLEUI_CONTEXT::imagesLoadingMtx.unlock();
+	GetCurrentContext()->imagesLoadingMtx.unlock();
 
 	return {};
 }
 
 int LoadNewShaderFromMemory(const char* vs, const char* fs) {
-	SIMPLEUI_CONTEXT::shaders.emplace(SIMPLEUI_CONTEXT::shadersCur, SIMPLEUI_CORE::LoadShaderFromMemory(vs, fs));
-	return SIMPLEUI_CONTEXT::shadersCur++;
+	GetCurrentContext()->shaders.emplace(GetCurrentContext()->shadersCur, SIMPLEUI_CORE::LoadShaderFromMemory(vs, fs));
+	return GetCurrentContext()->shadersCur++;
 }
 
 SIMPLEUI_CORE::Shader GetShader(int id) {
-	auto it = SIMPLEUI_CONTEXT::shaders.find(id);
-	if (it == SIMPLEUI_CONTEXT::shaders.end()) {
+	auto it = GetCurrentContext()->shaders.find(id);
+	if (it == GetCurrentContext()->shaders.end()) {
 		std::cout << YELLOW_ANSI << "Shader: " << id << " was not found" << DEFAULT_ANSI << std::endl;
 		throw std::runtime_error("GetShader runtime error");
 	}
@@ -548,17 +615,17 @@ void UnloadShader(int id) {
 
 
 AtlasTexture FT_TextManagement::AllocGlyph(int w, int h) {
-    if (GlyphAtlas) {
-        AtlasTexture t = GlyphAtlas->reserve(w, h);
+    if (GetCurrentContext()->GlyphAtlas) {
+        AtlasTexture t = GetCurrentContext()->GlyphAtlas->reserve(w, h);
         if (t.id) return t;
     }
-    for (Atlas* a : SIMPLEUI_CONTEXT::AtlasArray) {
+    for (Atlas* a : GetCurrentContext()->AtlasArray) {
         AtlasTexture t = a->reserve(w, h);
-        if (t.id) { GlyphAtlas = a; return t; }
+        if (t.id) { GetCurrentContext()->GlyphAtlas = a; return t; }
     }
     Atlas* a = new Atlas(DEFAULT_ATLAS_SIZE, true);
     if (!a->loaded) { delete a; return { 0 }; }
-    GlyphAtlas = a;
+    GetCurrentContext()->GlyphAtlas = a;
     return a->reserve(w, h);
 }
 
@@ -800,20 +867,18 @@ const FT_TextManagement::Glyph& FT_TextManagement::FT_Font::GetBase(int face, un
 int FT_TextManagement::FT_Font::BaseSize() const { return baseSize_; }
 
 bool FT_TextManagement::CreateFont(const std::string& name, const std::vector<std::string>& paths, int size) {
-    if (FontsIndexes.find(name) != FontsIndexes.end()) return false;
+    if (GetCurrentContext()->FontsIndexes.find(name) != GetCurrentContext()->FontsIndexes.end()) return false;
 
-    Fonts.emplace_back(paths, size);
-    if (!Fonts.back().Valid()) {
-        Fonts.pop_back();
+    GetCurrentContext()->Fonts.emplace_back(paths, size);
+    if (!GetCurrentContext()->Fonts.back().Valid()) {
+        GetCurrentContext()->Fonts.pop_back();
         std::cout << RED_ANSI << "Font \"" << name << "\" failed to load" << DEFAULT_ANSI << std::endl;
         return false;
     }
 
-    FontsIndexes.insert({ name, (int)Fonts.size() - 1 });
+    GetCurrentContext()->FontsIndexes.insert({ name, (int)GetCurrentContext()->Fonts.size() - 1 });
     return true;
 }
-
-void FT_TextManagement::UnloadFonts() { Fonts.clear(); }
 
 const FT_TextManagement::LineLayout& FT_TextManagement::GetLine(FT_TextManagement::FT_Font& font, std::string_view sv) {
     uint64_t h = std::hash<std::string_view>{}(sv);
@@ -996,7 +1061,7 @@ void CreateFont(const std::string& name, const std::string& path, int size) {
 	if (SIMPLEUI_CORE::IsWindowReady()) {
 		FT_TextManagement::CreateFont(name, {path}, size);
 	} else {
-		SIMPLEUI_CONTEXT::queuedFonts.emplace_back(name, path, size);
+		GetCurrentContext()->queuedFonts.emplace_back(name, path, size);
 	}
 }
 
@@ -1006,21 +1071,21 @@ void CreateFont(const std::string& name, const std::vector<std::string>& paths, 
 	if (SIMPLEUI_CORE::IsWindowReady()) {
 		FT_TextManagement::CreateFont(name, paths, size);
 	} else {
-		SIMPLEUI_CONTEXT::queuedFontsV.emplace_back(name, paths, size);
+		GetCurrentContext()->queuedFontsV.emplace_back(name, paths, size);
 	}
 }
 
 FT_TextManagement::FT_Font& getFont(int index) {
-	if (index < 0 or index >= FT_TextManagement::Fonts.size()) index = 0;
-	return FT_TextManagement::Fonts[index];
+	if (index < 0 or index >= GetCurrentContext()->Fonts.size()) index = 0;
+	return GetCurrentContext()->Fonts[index];
 }
 
 int getFontIndex(const std::string& name) {
-	auto it = FT_TextManagement::FontsIndexes.find(name);
-	if (it != FT_TextManagement::FontsIndexes.end())
+	auto it = GetCurrentContext()->FontsIndexes.find(name);
+	if (it != GetCurrentContext()->FontsIndexes.end())
 		return it->second;
 
-	return FT_TextManagement::FontsIndexes.find(SIMPLEUI_CONTEXT::BASIC_FONT_NAME)->second;
+	return GetCurrentContext()->FontsIndexes.find(GetCurrentContext()->BASIC_FONT_NAME)->second;
 }
 
 //!////////////////////////////////////////////////////////////
@@ -1133,8 +1198,8 @@ GradientData::GradientData(std::vector<std::pair<float, SIMPLEUI_CORE::Color>> k
 void ChangeGradientColors(int id, std::vector<std::pair<float, SIMPLEUI_CORE::Color>> keysC) {
 	sortGradientC(keysC);
     
-    auto it = SIMPLEUI_CONTEXT::gradients.find(id);
-	if (it != SIMPLEUI_CONTEXT::gradients.end()) {
+    auto it = GetCurrentContext()->gradients.find(id);
+	if (it != GetCurrentContext()->gradients.end()) {
 		it->second->colors = keysC;
 		it->second->needUpdate = true;
 	}
@@ -1143,8 +1208,8 @@ void ChangeGradientColors(int id, std::vector<std::pair<float, SIMPLEUI_CORE::Co
 void ChangeGradientTransparencies(int id, std::vector<std::pair<float, float>> keysT) {
     sortGradientT(keysT);
 
-	auto it = SIMPLEUI_CONTEXT::gradients.find(id);
-	if (it != SIMPLEUI_CONTEXT::gradients.end()) {
+	auto it = GetCurrentContext()->gradients.find(id);
+	if (it != GetCurrentContext()->gradients.end()) {
 		it->second->transparencies = keysT;
 		it->second->needUpdate = true;
 	}
@@ -1157,24 +1222,24 @@ int CreateGradient(
 	
 	GradientData* gr = nullptr;
 	while (true) {
-		auto it = SIMPLEUI_CONTEXT::gradients.find(SIMPLEUI_CONTEXT::gradientsCurrentID);
-		if (it != SIMPLEUI_CONTEXT::gradients.end()) {
-			SIMPLEUI_CONTEXT::gradientsCurrentID++;
+		auto it = GetCurrentContext()->gradients.find(GetCurrentContext()->gradientsCurrentID);
+		if (it != GetCurrentContext()->gradients.end()) {
+			GetCurrentContext()->gradientsCurrentID++;
 		} else {
 			gr = new GradientData(keysC, keysT);
-			SIMPLEUI_CONTEXT::gradients.insert({SIMPLEUI_CONTEXT::gradientsCurrentID, gr});
+			GetCurrentContext()->gradients.insert({GetCurrentContext()->gradientsCurrentID, gr});
 			break;
 		}
 	}
 
-	return SIMPLEUI_CONTEXT::gradientsCurrentID++;
+	return GetCurrentContext()->gradientsCurrentID++;
 }
 
 void DestroyGradient(int id) {
-	auto it = SIMPLEUI_CONTEXT::gradients.find(id);
-	if (it != SIMPLEUI_CONTEXT::gradients.end()) {
+	auto it = GetCurrentContext()->gradients.find(id);
+	if (it != GetCurrentContext()->gradients.end()) {
 		delete it->second;
-		SIMPLEUI_CONTEXT::gradients.erase(it);
+		GetCurrentContext()->gradients.erase(it);
 	}
 }
 
@@ -1183,7 +1248,7 @@ float FloatLerp(float a, float b, float t) {
 }
 
 void AddFontToQueue(const char* name, std::string path, int size) {
-	SIMPLEUI_CONTEXT::queuedFonts.emplace_back(name, path, size);
+	GetCurrentContext()->queuedFonts.emplace_back(name, path, size);
 }
 
 
@@ -1345,15 +1410,15 @@ std::vector<int> SUI_ClusterOffsets(const std::string& s) {
 
 
 Tasks::Task::Task(float TimeInSeconds, std::function<void(void)> f) : TimeLeft(TimeInSeconds), Callback(f) {
-    ActiveTasks.push_back(this);
+    GetCurrentContext()->ActiveTasks.push_back(this);
 }
 
 void Tasks::Task::Cancel() {
     if (TimeLeft <= 0) return;
 
-    auto obj = find(ActiveTasks.begin(), ActiveTasks.end(), this);
-    if (obj != ActiveTasks.end()) {
-        ActiveTasks.erase(obj);
+    auto obj = find(GetCurrentContext()->ActiveTasks.begin(), GetCurrentContext()->ActiveTasks.end(), this);
+    if (obj != GetCurrentContext()->ActiveTasks.end()) {
+        GetCurrentContext()->ActiveTasks.erase(obj);
     }
     delete this;
 }
@@ -1365,15 +1430,15 @@ Tasks::Task* Tasks::Task::Create(float TimeInSeconds, std::function<void(void)> 
 }
 
 void Tasks::UpdateTasks(float dt) {
-    for (int i = 0; i < ActiveTasks.size();) {
-        if (ActiveTasks[i]->TimeLeft <= 0) {
-            Task* t = ActiveTasks[i];
-            ActiveTasks.erase(ActiveTasks.begin() + i);
+    for (int i = 0; i < GetCurrentContext()->ActiveTasks.size();) {
+        if (GetCurrentContext()->ActiveTasks[i]->TimeLeft <= 0) {
+            Task* t = GetCurrentContext()->ActiveTasks[i];
+            GetCurrentContext()->ActiveTasks.erase(GetCurrentContext()->ActiveTasks.begin() + i);
 
             t->Callback();
             delete t;
         } else {
-            ActiveTasks[i]->TimeLeft -= dt;
+            GetCurrentContext()->ActiveTasks[i]->TimeLeft -= dt;
             i++;
         }
     }
@@ -1382,7 +1447,7 @@ void Tasks::UpdateTasks(float dt) {
 void IChangedSignal::Disconnect() {
 	if (deleted) return;
 	deleted = true;
-	SIMPLEUI_CONTEXT::SignalsToDelete.push_back(this);
+	GetCurrentContext()->SignalsToDelete.push_back(this);
 }
 
 inline float Animate::GetTime(Function f, Ease e, float t) {
@@ -1442,7 +1507,7 @@ Animate::Animation::Animation(SpecialVector2* ptr, float time, SpecialVector2 en
 Animate::Animation::Animation(SpecialVector2::num_x* ptr, float time, float endValue, Animate::AnimationType type, Function func, Ease ease) : type(type), startValueNX(*ptr), endValueNX(endValue), ptr(ptr), func(func), ease(ease), endTime(time) {}
 Animate::Animation::Animation(SpecialVector2::num_y* ptr, float time, float endValue, Animate::AnimationType type, Function func, Ease ease) : type(type), startValueNY(*ptr), endValueNY(endValue), ptr(ptr), func(func), ease(ease), endTime(time) {}
 
-#define ANIMATE_UPDATE_IMPLEMENTATION currentTime += SIMPLEUI_CONTEXT::DeltaTime; \
+#define ANIMATE_UPDATE_IMPLEMENTATION currentTime += GetCurrentContext()->DeltaTime; \
     if (currentTime >= endTime) { \
         if (type == AnimationType::INT) { *(int*)ptr = endValueI; } \
         else if (type == AnimationType::FLOAT) { *(float*)ptr = endValueF; } \
@@ -1476,19 +1541,19 @@ Animate::SafeAnimation::SafeAnimation(Instance* l, SpecialVector2::num_x* ptr, f
 Animate::SafeAnimation::SafeAnimation(Instance* l, SpecialVector2::num_y* ptr, float time, float endValue, Animate::AnimationType type, Function func, Ease ease) : LinkedTo(l), type(type), startValueNY(*ptr), endValueNY(endValue), ptr(ptr), func(func), ease(ease), endTime(time) {}
 
 void Animate::StopAnimation(void* ptr) {
-    auto an = ActiveAnimations.find(ptr);
-    if (an != ActiveAnimations.end()) {
+    auto an = GetCurrentContext()->ActiveAnimations.find(ptr);
+    if (an != GetCurrentContext()->ActiveAnimations.end()) {
         delete an->second;
-        ActiveAnimations.erase(an);
+        GetCurrentContext()->ActiveAnimations.erase(an);
     }
 
-    auto an2 = ActiveSafeAnimations.find(ptr);
-    if (an2 != ActiveSafeAnimations.end()) {
+    auto an2 = GetCurrentContext()->ActiveSafeAnimations.find(ptr);
+    if (an2 != GetCurrentContext()->ActiveSafeAnimations.end()) {
 
         SafeAnimation* animation = an2->second;
 
-        auto it = ActiveSafeAnimationsLinks.find(const_cast<Instance*>(animation->LinkedTo));
-        if (it != ActiveSafeAnimationsLinks.end()) {
+        auto it = GetCurrentContext()->ActiveSafeAnimationsLinks.find(const_cast<Instance*>(animation->LinkedTo));
+        if (it != GetCurrentContext()->ActiveSafeAnimationsLinks.end()) {
             for (int i = 0; i < it->second.size(); i++) {
                 if (it->second[i] == ptr) {
                     it->second.erase(it->second.begin() + i);
@@ -1498,7 +1563,7 @@ void Animate::StopAnimation(void* ptr) {
         }
 
         delete animation;
-        ActiveSafeAnimations.erase(an2);
+        GetCurrentContext()->ActiveSafeAnimations.erase(an2);
     }
 }
 
@@ -1544,9 +1609,9 @@ std::vector<std::pair<float, SIMPLEUI_CORE::Color>> ColorsVectorsLerp(const std:
 }
 
 bool Animate::Gradients::GradientAnimationData::Update() {
-    auto it = SIMPLEUI_CONTEXT::gradients.find(id);
-    if (it == SIMPLEUI_CONTEXT::gradients.end()) return true;
-    currentTime+=SIMPLEUI_CONTEXT::DeltaTime;
+    auto it = GetCurrentContext()->gradients.find(id);
+    if (it == GetCurrentContext()->gradients.end()) return true;
+    currentTime+=GetCurrentContext()->DeltaTime;
 
     bool r = false;
     float t = GetTime(func, ease, currentTime / endTime);
@@ -1571,9 +1636,9 @@ bool Animate::Gradients::GradientAnimationData::Update() {
 }
 
 void Animate::Gradients::StopAnimation(int gradientID) {
-    auto it = ActiveAnimations.find(gradientID);
-    if (it != ActiveAnimations.end()) {
-        ActiveAnimations.erase(it);
+    auto it = GetCurrentContext()->ActiveGradientAnimations.find(gradientID);
+    if (it != GetCurrentContext()->ActiveGradientAnimations.end()) {
+        GetCurrentContext()->ActiveGradientAnimations.erase(it);
     }
 }
 
@@ -1582,8 +1647,8 @@ void Animate::Gradients::Create(int gradientID, float seconds, const std::vector
 
     if (keysT.empty()) return;
 
-    auto it = SIMPLEUI_CONTEXT::gradients.find(gradientID);
-    if (it == SIMPLEUI_CONTEXT::gradients.end()) {
+    auto it = GetCurrentContext()->gradients.find(gradientID);
+    if (it == GetCurrentContext()->gradients.end()) {
         return;
     }
 
@@ -1595,7 +1660,7 @@ void Animate::Gradients::Create(int gradientID, float seconds, const std::vector
 
     sortGradientT(data.endT);
 
-    ActiveAnimations.insert({data.id, std::move(data)});
+    GetCurrentContext()->ActiveGradientAnimations.insert({data.id, std::move(data)});
 }
 
 void Animate::Gradients::Create(int gradientID, float seconds, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC, Function func, Ease ease) {
@@ -1603,8 +1668,8 @@ void Animate::Gradients::Create(int gradientID, float seconds, const std::vector
 
     if (keysC.empty()) return;
 
-    auto it = SIMPLEUI_CONTEXT::gradients.find(gradientID);
-    if (it == SIMPLEUI_CONTEXT::gradients.end()) {
+    auto it = GetCurrentContext()->gradients.find(gradientID);
+    if (it == GetCurrentContext()->gradients.end()) {
         return;
     }
 
@@ -1616,7 +1681,7 @@ void Animate::Gradients::Create(int gradientID, float seconds, const std::vector
 
     sortGradientC(data.endC);
 
-    ActiveAnimations.insert({data.id, std::move(data)});
+    GetCurrentContext()->ActiveGradientAnimations.insert({data.id, std::move(data)});
 }
 
 void Animate::Gradients::Create(int gradientID, float seconds, const std::vector<std::pair<float, float>>& keysT, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>& keysC, Function func, Ease ease) {
@@ -1624,8 +1689,8 @@ void Animate::Gradients::Create(int gradientID, float seconds, const std::vector
 
     if (keysT.empty() and keysC.empty()) return;
 
-    auto it = SIMPLEUI_CONTEXT::gradients.find(gradientID);
-    if (it == SIMPLEUI_CONTEXT::gradients.end()) {
+    auto it = GetCurrentContext()->gradients.find(gradientID);
+    if (it == GetCurrentContext()->gradients.end()) {
         return;
     }
 
@@ -1640,33 +1705,33 @@ void Animate::Gradients::Create(int gradientID, float seconds, const std::vector
     sortGradientC(data.endC);
     sortGradientT(data.endT);
 
-    ActiveAnimations.insert({data.id, std::move(data)});
+    GetCurrentContext()->ActiveGradientAnimations.insert({data.id, std::move(data)});
 }
 
 void Animate::UpdateAnimations(float t) {
     std::vector<Animation*> doneA;
-    for (auto it = ActiveAnimations.begin(); it != ActiveAnimations.end();) {
+    for (auto it = GetCurrentContext()->ActiveAnimations.begin(); it != GetCurrentContext()->ActiveAnimations.end();) {
         if (it->second->Update()) {
             doneA.push_back(it->second);
-            it = ActiveAnimations.erase(it);
+            it = GetCurrentContext()->ActiveAnimations.erase(it);
         } else {
             it++;
         }
     }
 
     std::vector<std::pair<void*, SafeAnimation*>> doneS;
-    for (auto it = ActiveSafeAnimations.begin(); it != ActiveSafeAnimations.end();) {
+    for (auto it = GetCurrentContext()->ActiveSafeAnimations.begin(); it != GetCurrentContext()->ActiveSafeAnimations.end();) {
         if (it->second->Update()) {
             doneS.emplace_back(it->first, it->second);
-            it = ActiveSafeAnimations.erase(it);
+            it = GetCurrentContext()->ActiveSafeAnimations.erase(it);
         } else {
             it++;
         }
     }
 
     for (auto& [key, sa] : doneS) {
-        auto link = ActiveSafeAnimationsLinks.find(const_cast<Instance*>(sa->LinkedTo));
-        if (link != ActiveSafeAnimationsLinks.end()) {
+        auto link = GetCurrentContext()->ActiveSafeAnimationsLinks.find(const_cast<Instance*>(sa->LinkedTo));
+        if (link != GetCurrentContext()->ActiveSafeAnimationsLinks.end()) {
             auto& v = link->second;
             v.erase(std::remove(v.begin(), v.end(), key), v.end());
         }
@@ -1682,9 +1747,9 @@ void Animate::UpdateAnimations(float t) {
     }
 
 
-    for (auto it = Gradients::ActiveAnimations.begin(); it != Gradients::ActiveAnimations.end();) {
+    for (auto it = GetCurrentContext()->ActiveGradientAnimations.begin(); it != GetCurrentContext()->ActiveGradientAnimations.end();) {
         if (it->second.Update()) {
-            it = Gradients::ActiveAnimations.erase(it);
+            it = GetCurrentContext()->ActiveGradientAnimations.erase(it);
         } else {
             it++;
         }
@@ -1858,18 +1923,18 @@ void Instance::BasicCloneOperation(Instance* copyfrom) {
     this->Parent.SetDirectly(nullptr);
     this->Children.clear();
 
-    lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart - 1;
+    lastUpdateFrame = GetCurrentContext()->framesSinceStart - 1;
 
     updateWhenWillBeVisible = true;
-    SIMPLEUI_CONTEXT::sceneDirty = true;
+    GetCurrentContext()->sceneDirty = true;
     
-    if (SIMPLEUI_CONTEXT::freeIDs.empty()) {
-        this->UniqueID = SIMPLEUI_CONTEXT::currentUniqueObjectID++;
-        SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+    if (GetCurrentContext()->freeIDs.empty()) {
+        this->UniqueID = GetCurrentContext()->currentUniqueObjectID++;
+        GetCurrentContext()->deletedObjectsByID.push_back(0);
     } else {
-        this->UniqueID = SIMPLEUI_CONTEXT::freeIDs.back();
-        SIMPLEUI_CONTEXT::freeIDs.pop_back();
-        SIMPLEUI_CONTEXT::deletedObjectsByID[this->UniqueID] = 0;
+        this->UniqueID = GetCurrentContext()->freeIDs.back();
+        GetCurrentContext()->freeIDs.pop_back();
+        GetCurrentContext()->deletedObjectsByID[this->UniqueID] = 0;
     }
     
     if (!copyfrom) return;
@@ -1880,13 +1945,13 @@ void Instance::BasicCloneOperation(Instance* copyfrom) {
 }
 
 Instance::Instance(bool a) : __ParentObject(true) {
-    if (SIMPLEUI_CONTEXT::freeIDs.empty()) {
-        this->UniqueID = SIMPLEUI_CONTEXT::currentUniqueObjectID++;
-        SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+    if (GetCurrentContext()->freeIDs.empty()) {
+        this->UniqueID = GetCurrentContext()->currentUniqueObjectID++;
+        GetCurrentContext()->deletedObjectsByID.push_back(0);
     } else {
-        this->UniqueID = SIMPLEUI_CONTEXT::freeIDs.back();
-        SIMPLEUI_CONTEXT::freeIDs.pop_back();
-        SIMPLEUI_CONTEXT::deletedObjectsByID[this->UniqueID] = 0;
+        this->UniqueID = GetCurrentContext()->freeIDs.back();
+        GetCurrentContext()->freeIDs.pop_back();
+        GetCurrentContext()->deletedObjectsByID[this->UniqueID] = 0;
     }
 }
 
@@ -1998,11 +2063,11 @@ void Instance::EventHandler() {
             func(this);
         } else if (type == CHILD_ADDED) {
             for (auto& [id, ptr] : childrenAddedInFrame) {
-                func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
+                func(this, (GetCurrentContext()->deletedObjectsByID[id] ? nullptr : ptr));
             }
         } else if (type == CHILD_REMOVED) {
             for (auto& [id, ptr] : childrenRemovedInFrame) {
-                func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
+                func(this, (GetCurrentContext()->deletedObjectsByID[id] ? nullptr : ptr));
             }
         }
     }
@@ -2013,8 +2078,8 @@ void Instance::SetSizePosUpdateFlag() {
 }
 
 void Instance::Update(bool posOrSizeChanged) {
-    if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
-    lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+    if (lastUpdateFrame == GetCurrentContext()->framesSinceStart) return;
+    lastUpdateFrame = GetCurrentContext()->framesSinceStart;
 
     SameUpdate();
 
@@ -2023,7 +2088,7 @@ void Instance::Update(bool posOrSizeChanged) {
     }
 
     EventHandler();
-    if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
+    if (GetCurrentContext()->deletedObjectsByID[UniqueID]) return;
 
     for (int i = 0; i < Children.size(); i++) {
         Instance* child = Children[i];
@@ -2083,27 +2148,27 @@ void Instance::DeleteAllChildren() {
 }
 
 Instance::Instance(Instance* p) : Parent(this) {
-	SIMPLEUI_CONTEXT::sceneDirty = true;
+	GetCurrentContext()->sceneDirty = true;
 
-	if (SIMPLEUI_CONTEXT::freeIDs.empty()) {
-        this->UniqueID = SIMPLEUI_CONTEXT::currentUniqueObjectID++;
-        SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
+	if (GetCurrentContext()->freeIDs.empty()) {
+        this->UniqueID = GetCurrentContext()->currentUniqueObjectID++;
+        GetCurrentContext()->deletedObjectsByID.push_back(0);
     } else {
-        this->UniqueID = SIMPLEUI_CONTEXT::freeIDs.back();
-        SIMPLEUI_CONTEXT::freeIDs.pop_back();
-        SIMPLEUI_CONTEXT::deletedObjectsByID[this->UniqueID] = 0;
+        this->UniqueID = GetCurrentContext()->freeIDs.back();
+        GetCurrentContext()->freeIDs.pop_back();
+        GetCurrentContext()->deletedObjectsByID[this->UniqueID] = 0;
     }
 
 	Parent = p;
 }
 
-int Instance::AddEvent(EventType t, InstanceCallback f, SIMPLEUI_CORE::MouseButton m) {
-	SIMPLEUI_CONTEXT::EventToAdd.push_back({this, currentEventID, t, f, m});
+size_t Instance::AddEvent(EventType t, InstanceCallback f, SIMPLEUI_CORE::MouseButton m) {
+	GetCurrentContext()->EventToAdd.push_back({this, currentEventID, t, f, m});
 	return currentEventID++;
 }
 
-void Instance::RemoveEvent(int id) {
-	SIMPLEUI_CONTEXT::EventToRemove.push_back({this, id});
+void Instance::RemoveEvent(size_t id) {
+	GetCurrentContext()->EventToRemove.push_back({this, id});
 }
 
 void Instance::SetParent(Instance* ptr) {
@@ -2113,8 +2178,8 @@ void Instance::SetParent(Instance* ptr) {
 		if (p == this) return;
 	}
 
-	SIMPLEUI_CONTEXT::changedParentThisFrame = true;
-	SIMPLEUI_CONTEXT::sceneDirty = true;
+	GetCurrentContext()->changedParentThisFrame = true;
+	GetCurrentContext()->sceneDirty = true;
 
 	if (Parent and !DontSeekParent) {
 		Instance* scrollChild = (Parent->Class == SCROLLFRAME ? this : GetAncestorWhichParentIsScrollFrame(this));
@@ -2149,16 +2214,15 @@ void Instance::SetParent(Instance* ptr) {
 }
 
 Instance* GetRoot() {
-	static Instance* root = nullptr;
-	if (!root) {
-		root = Instance::New(nullptr);
-		root->Name = "Root";
+	if (!GetCurrentContext()->root) {
+		GetCurrentContext()->root = Instance::New(nullptr);
+		GetCurrentContext()->root->Name = "Root";
 	}
-	return root;
+	return GetCurrentContext()->root;
 }
 
 Instance* GetAncestorWhichParentIsScrollFrame(Instance* ptr) {
-	if (!SIMPLEUI_CONTEXT::changedParentThisFrame) return ptr->AncestorScrollFrame;
+	if (!GetCurrentContext()->changedParentThisFrame) return ptr->AncestorScrollFrame;
 
 	while (ptr->Parent != nullptr) {
 		if (ptr->Parent->Class == SCROLLFRAME) {
@@ -2372,7 +2436,7 @@ void RectGPU::PushInstance(SIMPLEUI_CORE::Vector2 pos, SIMPLEUI_CORE::Vector2 si
 
     float z = floorf(thickness) + std::clamp(roundness, 0.0f, 1.0f) * 0.99f;
     float dw = t.use > 0.5f ? t.dest.width : 0.0f;
-    insts.emplace_back(
+    GetCurrentContext()->insts.emplace_back(
         pos.x, pos.y, size.x, size.y,
         origin.x, origin.y, rotation * DEG2RAD, z,
         t.dest.x, t.dest.y, dw, t.dest.height,
@@ -2404,10 +2468,23 @@ void RectGPU::Invalidate() {
     #endif
 }
 
+void RectGPU::Release() {
+    if (vao) glDeleteVertexArrays(1, &vao);
+    #ifndef GLES30
+        GLuint bufs[] = { cornersVbo, vbo, ebo, clipSsbo };
+    #else
+        GLuint bufs[] = { cornersVbo, vbo, ebo };
+        if (clipTex) glDeleteTextures(1, &clipTex);
+    #endif
+    for (GLuint b : bufs) if (b) glDeleteBuffers(1, &b);
+    GetCurrentContext()->insts.clear();
+    Invalidate();
+}
+
 void DrawRoundRectBatch(const RoundRectData& r) {
-    SIMPLEUI_CONTEXT::currentCustomShader = SIMPLEUI_CONTEXT::rectangleRoundnessShader;
+    GetCurrentContext()->currentCustomShader = GetCurrentContext()->rectangleRoundnessShader;
     if (r.Texture.id) {
-        auto& cur = SIMPLEUI_CONTEXT::currentBatchTexture;
+        auto& cur = GetCurrentContext()->currentBatchTexture;
         if (cur and cur != r.Texture.id) FlushRectanglesBatch();
         cur = r.Texture.id;
     }
@@ -2440,12 +2517,12 @@ void DrawRoundRectBatch(const RoundRectData& r) {
 
     RectGPU::QuadTex gq{};
     if (r.GradientIndex != -1) {
-        auto it = SIMPLEUI_CONTEXT::gradients.find(r.GradientIndex);
-        if (it != SIMPLEUI_CONTEXT::gradients.end()) {
+        auto it = GetCurrentContext()->gradients.find(r.GradientIndex);
+        if (it != GetCurrentContext()->gradients.end()) {
             const AtlasTexture& g = it->second->Texture();
             if (g.id) {
 				GLuint atlasId = g.currentAtlas->texture().id;
-				auto& curG = SIMPLEUI_CONTEXT::currentBatchGradientAtlas;
+				auto& curG = GetCurrentContext()->currentBatchGradientAtlas;
 				if (curG and curG != atlasId) FlushRectanglesBatch();
 				curG = atlasId;
 				RectGPU::gradientAtlasId = atlasId;
@@ -2468,7 +2545,7 @@ void DrawRoundRectBatch(const RoundRectData& r) {
         { r.Color.r, r.Color.g, r.Color.b, fillA },
         { r.BorderColor.r, r.BorderColor.g, r.BorderColor.b, borderA },
         r.Rotation, { r.Origin.x + off, r.Origin.y + off }, qt,
-        ((SIMPLEUI_CONTEXT::clipping and !SIMPLEUI_CONTEXT::clipStack.empty()) ? SIMPLEUI_CONTEXT::clipStack.back() : -1),
+        ((GetCurrentContext()->clipping and !GetCurrentContext()->clipStack.empty()) ? GetCurrentContext()->clipStack.back() : -1),
         r.BackgroundShape,
         gq,
         r.GradientRotation
@@ -2476,7 +2553,7 @@ void DrawRoundRectBatch(const RoundRectData& r) {
 }
 
 void FlushRectanglesBatch() {
-	auto& v = RectGPU::insts;
+	auto& v = GetCurrentContext()->insts;
 	if (v.empty()) return;
 
 	#ifdef SIMPLEUI_MOBILE
@@ -2488,45 +2565,42 @@ void FlushRectanglesBatch() {
 		if (!RectGPU::vao) RectGPU::Init();
 	#endif
 
-	static SIMPLEUI_CORE::Shader shader = GetShader(SIMPLEUI_CONTEXT::rectangleRoundnessShader);
-	static int mvpLoc = -1, diffuseLoc = -1;
-	static bool locsReady = false;
 
-	if (SIMPLEUI_CONTEXT::updateStaticShader) {
-		shader = GetShader(SIMPLEUI_CONTEXT::rectangleRoundnessShader);
-		locsReady = false;
+	if (GetCurrentContext()->updateStaticShader) {
+		GetCurrentContext()->shaderObject = GetShader(GetCurrentContext()->rectangleRoundnessShader);
+		GetCurrentContext()->locsReady = false;
 	}
 
 	if (!RectGPU::vao) RectGPU::Init();
 
-	glUseProgram(shader.id);
+	glUseProgram(GetCurrentContext()->shaderObject.id);
 
-	if (!locsReady) {
-		mvpLoc = glGetUniformLocation(shader.id, "mvp");
-		diffuseLoc = glGetUniformLocation(shader.id, "colDiffuse");
+	if (!GetCurrentContext()->locsReady) {
+		GetCurrentContext()->mvpLoc = glGetUniformLocation(GetCurrentContext()->shaderObject.id, "mvp");
+		GetCurrentContext()->diffuseLoc = glGetUniformLocation(GetCurrentContext()->shaderObject.id, "colDiffuse");
 #ifdef GLES30
-		int tex0Loc = glGetUniformLocation(shader.id, "texture0");
-		int gradLoc = glGetUniformLocation(shader.id, "gradientTex");
-		int clipLoc = glGetUniformLocation(shader.id, "clipTex");
+		int tex0Loc = glGetUniformLocation(GetCurrentContext()->shaderObject.id, "texture0");
+		int gradLoc = glGetUniformLocation(GetCurrentContext()->shaderObject.id, "gradientTex");
+		int clipLoc = glGetUniformLocation(GetCurrentContext()->shaderObject.id, "clipTex");
 		if (tex0Loc >= 0) glUniform1i(tex0Loc, 0);
 		if (gradLoc >= 0) glUniform1i(gradLoc, 1);
 		if (clipLoc >= 0) glUniform1i(clipLoc, 2);
 #endif
-		locsReady = true;
+		GetCurrentContext()->locsReady = true;
 	}
-	SIMPLEUI_CONTEXT::updateStaticShader = false;
+	GetCurrentContext()->updateStaticShader = false;
 
-	if (!SIMPLEUI_CONTEXT::clips.empty()) {
-		size_t bytes = SIMPLEUI_CONTEXT::clips.size() * sizeof(SIMPLEUI_CONTEXT::clips[0]);
-		RectGPU::UploadClips(SIMPLEUI_CONTEXT::clips.data(), bytes);
+	if (!GetCurrentContext()->clips.empty()) {
+		size_t bytes = GetCurrentContext()->clips.size() * sizeof(GetCurrentContext()->clips[0]);
+		RectGPU::UploadClips(GetCurrentContext()->clips.data(), bytes);
 	}
 
-	GLuint texId = SIMPLEUI_CONTEXT::currentBatchTexture ? SIMPLEUI_CONTEXT::currentBatchTexture : SIMPLEUI_CORE::g.white.id;
-	GLuint gradId = RectGPU::gradientAtlasId ? RectGPU::gradientAtlasId : SIMPLEUI_CORE::g.white.id;
+	GLuint texId = GetCurrentContext()->currentBatchTexture ? GetCurrentContext()->currentBatchTexture : SIMPLEUI_CORE::GetCurrentCoreContext()->white.id;
+	GLuint gradId = RectGPU::gradientAtlasId ? RectGPU::gradientAtlasId : SIMPLEUI_CORE::GetCurrentCoreContext()->white.id;
 
 #ifndef GLES30
-	glProgramUniformMatrix4fv(shader.id, mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::g.mvp);
-	if (diffuseLoc >= 0) glProgramUniform4f(shader.id, diffuseLoc, 1.0f, 1.0f, 1.0f, 1.0f);
+	glProgramUniformMatrix4fv(GetCurrentContext()->shaderObject.id, GetCurrentContext()->mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::GetCurrentCoreContext()->mvp);
+	if (GetCurrentContext()->diffuseLoc >= 0) glProgramUniform4f(GetCurrentContext()->shaderObject.id, GetCurrentContext()->diffuseLoc, 1.0f, 1.0f, 1.0f, 1.0f);
 
 	glBindTextureUnit(0, texId);
 	glBindTextureUnit(1, gradId);
@@ -2547,8 +2621,8 @@ void FlushRectanglesBatch() {
 
 	glBindVertexArray(0);
 #else
-	glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::g.mvp);
-	if (diffuseLoc >= 0) glUniform4f(diffuseLoc, 1.0f, 1.0f, 1.0f, 1.0f);
+	glUniformMatrix4fv(GetCurrentContext()->mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::g.mvp);
+	if (GetCurrentContext()->diffuseLoc >= 0) glUniform4f(GetCurrentContext()->diffuseLoc, 1.0f, 1.0f, 1.0f, 1.0f);
 
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, texId);
@@ -2577,8 +2651,8 @@ void FlushRectanglesBatch() {
 #endif
 
 	v.clear();
-	SIMPLEUI_CONTEXT::currentBatchTexture = 0;
-	SIMPLEUI_CONTEXT::currentBatchGradientAtlas = 0;
+	GetCurrentContext()->currentBatchTexture = 0;
+	GetCurrentContext()->currentBatchGradientAtlas = 0;
 	RectGPU::gradientAtlasId = 0;
 }
 
@@ -2601,7 +2675,7 @@ void Object2D::SameUpdate() {
     childrenAddedInFrame.clear();
     childrenRemovedInFrame.clear();
 
-    ClipIndex = SIMPLEUI_CONTEXT::clipStack.empty() ? -1 : SIMPLEUI_CONTEXT::clipStack.back();
+    ClipIndex = GetCurrentContext()->clipStack.empty() ? -1 : GetCurrentContext()->clipStack.back();
 }
 
 void Object2D::UpdateRealObject2Dsize() {
@@ -2612,8 +2686,8 @@ void Object2D::UpdateRealObject2Dsize() {
 
     Instance* current = Parent;
     SIMPLEUI_CORE::Vector2 baseSizePx = {
-        std::roundf(static_cast<float>(SIMPLEUI_CONTEXT::winWidth)),
-        std::roundf(static_cast<float>(SIMPLEUI_CONTEXT::winHeight))
+        std::roundf(static_cast<float>(GetCurrentContext()->winWidth)),
+        std::roundf(static_cast<float>(GetCurrentContext()->winHeight))
     };
 
     while (current) {
@@ -2628,7 +2702,7 @@ void Object2D::UpdateRealObject2Dsize() {
             break;
         }
 
-        if (parent2D->lastFrameUpdatedRealProps == SIMPLEUI_CONTEXT::framesSinceStart) {
+        if (parent2D->lastFrameUpdatedRealProps == GetCurrentContext()->framesSinceStart) {
             baseSizePx = {
                 std::roundf(parent2D->RealSize.x),
                 std::roundf(parent2D->RealSize.y)
@@ -2714,7 +2788,7 @@ void Object2D::UpdateRealObject2Dposition() {
         float dx = std::roundf(pointInParent.x - parentOriginPx.x);
         float dy = std::roundf(pointInParent.y - parentOriginPx.y);
 
-        if (parent->lastFrameUpdatedRealProps == SIMPLEUI_CONTEXT::framesSinceStart) {
+        if (parent->lastFrameUpdatedRealProps == GetCurrentContext()->framesSinceStart) {
             float cosA = 1.0f;
             float sinA = 0.0f;
             if (parent->RealRotation != 0.0f) {
@@ -2761,8 +2835,8 @@ void Object2D::UpdateRealObject2Dposition() {
     }
 
     SIMPLEUI_CORE::Vector2 rootSizePx = {
-        std::roundf(static_cast<float>(SIMPLEUI_CONTEXT::winWidth)),
-        std::roundf(static_cast<float>(SIMPLEUI_CONTEXT::winHeight))
+        std::roundf(static_cast<float>(GetCurrentContext()->winWidth)),
+        std::roundf(static_cast<float>(GetCurrentContext()->winHeight))
     };
 
     SIMPLEUI_CORE::Vector2 childSizePx = {
@@ -2794,11 +2868,11 @@ void Object2D::UpdateRealObject2Dposition() {
 
 bool Object2D::EECenterAllowed() {
     return 
-    (EnterEventCondition == SUI_EEC::EEC_DEFAULT ? this == SIMPLEUI_CONTEXT::HigherObject :
+    (EnterEventCondition == SUI_EEC::EEC_DEFAULT ? this == GetCurrentContext()->HigherObject :
         (EnterEventCondition == SUI_EEC::EEC_EVERY_ENTER ? true :
             EnterEventCondition == SUI_EEC::EEC_IF_DESCENDANT_HIGHER ? 
             (
-                (SIMPLEUI_CONTEXT::HigherObject == this and SIMPLEUI_CONTEXT::HigherObject != nullptr) or (SIMPLEUI_CONTEXT::HigherObject and SIMPLEUI_CONTEXT::HigherObject != this and SIMPLEUI_CONTEXT::HigherObject->IsDescendantOf(this))
+                (GetCurrentContext()->HigherObject == this and GetCurrentContext()->HigherObject != nullptr) or (GetCurrentContext()->HigherObject and GetCurrentContext()->HigherObject != this and GetCurrentContext()->HigherObject->IsDescendantOf(this))
             ) : false)
         );
 }
@@ -2814,7 +2888,7 @@ void Object2D::UpdateAllVectorPointers() {
 
 bool Object2D::PointInClipChain(int idx, SIMPLEUI_CORE::Vector2 p) {
     while (idx >= 0) {
-        const SIMPLEUI_CONTEXT::ClipDesc& d = SIMPLEUI_CONTEXT::clips[idx];
+        const SIMPLEUI_CONTEXT::ClipDesc& d = GetCurrentContext()->clips[idx];
         float dx = p.x - d.cx;
         float dy = p.y - d.cy;
         float lx = fabsf(dx * d.cosA + dy * d.sinA);
@@ -2845,7 +2919,7 @@ Object2D::Object2D(Instance* p) : Instance(p) {
 }
 
 SIMPLEUI_CORE::Vector2 Object2D::GetMousePosition() {
-    SIMPLEUI_CORE::Vector2 mousePos = SIMPLEUI_CONTEXT::mousePosition;
+    SIMPLEUI_CORE::Vector2 mousePos = GetCurrentContext()->mousePosition;
     return { (mousePos.x - RealPos.x) / RealSize.x, (mousePos.y - RealPos.y) / RealSize.y };
 }
 
@@ -2885,10 +2959,10 @@ void Object2D::Draw() {
 
     float bt = (float)BorderThickness;
     if (RealRotation == 0.0f) {
-        if (RealPos.x + RealSize.x + bt < 0 or RealPos.x - bt > SIMPLEUI_CONTEXT::winWidth or RealPos.y + RealSize.y + bt < 0 or RealPos.y - bt > SIMPLEUI_CONTEXT::winHeight) return;
+        if (RealPos.x + RealSize.x + bt < 0 or RealPos.x - bt > GetCurrentContext()->winWidth or RealPos.y + RealSize.y + bt < 0 or RealPos.y - bt > GetCurrentContext()->winHeight) return;
     } else {
         SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
-        if (b.x + b.width + bt < 0 or b.x - bt > SIMPLEUI_CONTEXT::winWidth or b.y + b.height + bt < 0 or b.y - bt > SIMPLEUI_CONTEXT::winHeight) return;
+        if (b.x + b.width + bt < 0 or b.x - bt > GetCurrentContext()->winWidth or b.y + b.height + bt < 0 or b.y - bt > GetCurrentContext()->winHeight) return;
     }
 
     RoundRectData rec = {
@@ -2909,7 +2983,7 @@ void Object2D::Draw() {
 }
 
 bool Object2D::PointInObject(SIMPLEUI_CORE::Vector2 pos) {
-    if (!SIMPLEUI_CONTEXT::mouseOnWindow) return false;
+    if (!GetCurrentContext()->mouseOnWindow) return false;
 
     if (!PointInClipChain(ClipIndex, pos)) return false;
 
@@ -2932,11 +3006,11 @@ bool Object2D::PointInObject(SIMPLEUI_CORE::Vector2 pos) {
 }
 
 void Object2D::Update(bool posOrSizeChanged) {
-    if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
-    lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+    if (lastUpdateFrame == GetCurrentContext()->framesSinceStart) return;
+    lastUpdateFrame = GetCurrentContext()->framesSinceStart;
 
     if (lastVisible != Visible) {
-        SIMPLEUI_CONTEXT::sceneDirty = true;
+        GetCurrentContext()->sceneDirty = true;
         lastVisible = Visible;
     }
 
@@ -2946,7 +3020,7 @@ void Object2D::Update(bool posOrSizeChanged) {
     }
 
     EventHandler();
-    if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
+    if (GetCurrentContext()->deletedObjectsByID[UniqueID]) return;
 
     SameUpdate();
 
@@ -2960,7 +3034,7 @@ void Object2D::Update(bool posOrSizeChanged) {
         lastRotation = Rotation;
         UpdateRealObject2Dsize();
         UpdateRealObject2Dposition();
-        lastFrameUpdatedRealProps = SIMPLEUI_CONTEXT::framesSinceStart;
+        lastFrameUpdatedRealProps = GetCurrentContext()->framesSinceStart;
     }
 
     Draw();
@@ -2978,14 +3052,14 @@ void Object2D::Update(bool posOrSizeChanged) {
             {Origin.x * RealSize.x + OriginOffset.x, Origin.y * RealSize.y + OriginOffset.y}
         };
 
-        SIMPLEUI_CONTEXT::PushClip(clip);
+        GetCurrentContext()->PushClip(clip);
     }
     for (int i = 0; i < Children.size(); i++) {
         Instance* child = Children[i];
         child->Update(tempRes);
     }
 
-    if (c) SIMPLEUI_CONTEXT::PopClip();
+    if (c) GetCurrentContext()->PopClip();
 }
 
 Object2D* Object2D::Clone() const {
@@ -3004,7 +3078,7 @@ Object2D* Object2D::New(Instance* parent) {
 }
 
 void Object2D::PosOrSizeChanged() {
-	SIMPLEUI_CONTEXT::sceneDirty = true;
+	GetCurrentContext()->sceneDirty = true;
 	posOrSizeChangedResult = true;
 
 	Instance* scrollChild = (Parent and Parent->Class == SCROLLFRAME ? this : GetAncestorWhichParentIsScrollFrame(this));
@@ -3039,8 +3113,8 @@ void Object2D::EventHandler() {
 	std::function<void(Instance*)> mouseReleased2;
 	std::function<void(Instance*)> mouseReleased3;
 
-	Instance* HigherObject = SIMPLEUI_CONTEXT::HigherObject;
-	Instance* PreviousHigherObject = SIMPLEUI_CONTEXT::PreviousHigherObject;
+	Instance* HigherObject = GetCurrentContext()->HigherObject;
+	Instance* PreviousHigherObject = GetCurrentContext()->PreviousHigherObject;
 
 	for (const auto& [id, type, func, mouse] : events) {
 		switch (type) {
@@ -3050,7 +3124,7 @@ void Object2D::EventHandler() {
 			} case MOUSE_ENTER: {
 				bool entered = false;
 				if (!mouseCalculated) {
-					mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+					mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 					mouseCalculated = true;
 				}
 
@@ -3069,7 +3143,7 @@ void Object2D::EventHandler() {
 				break;
 			} case MOUSE_LEAVE: {
 				if (!mouseCalculated) {
-					mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+					mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 					mouseCalculated = true;
 				}
 
@@ -3082,7 +3156,7 @@ void Object2D::EventHandler() {
 				break;
 			} case MOUSE_CLICK: {
 				if (!mouseCalculated) {
-					mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+					mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 					mouseCalculated = true;
 				}
 
@@ -3092,7 +3166,7 @@ void Object2D::EventHandler() {
 				break;
 			} case MOUSE_HOLD_START: {
 				if (!mouseCalculated) {
-					mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+					mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 					mouseCalculated = true;
 				}
 
@@ -3129,13 +3203,13 @@ void Object2D::EventHandler() {
 				break;
 			} case CHILD_ADDED: {
 				for (auto& [id, ptr] : childrenAddedInFrame) {
-					func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
+					func(this, (GetCurrentContext()->deletedObjectsByID[id] ? nullptr : ptr));
 				}
 				
 				break;
 			} case CHILD_REMOVED: {
 				for (auto& [id, ptr] : childrenRemovedInFrame) {
-					func(this, (SIMPLEUI_CONTEXT::deletedObjectsByID[id] ? nullptr : ptr));
+					func(this, (GetCurrentContext()->deletedObjectsByID[id] ? nullptr : ptr));
 				}
 				break;
 			} case TEXT_CHANGED: {
@@ -3155,7 +3229,7 @@ void Object2D::EventHandler() {
 
 	if (not hasStartHold1 and IsMouseButtonPressed(MOUSE_LEFT) and HigherObject == this) {
 		if (!mouseCalculated) {
-			mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+			mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 			mouseCalculated = true;
 		}
 
@@ -3166,7 +3240,7 @@ void Object2D::EventHandler() {
 
 	if (not hasStartHold2 and IsMouseButtonPressed(MOUSE_RIGHT) and HigherObject == this) {
 		if (!mouseCalculated) {
-			mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+			mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 			mouseCalculated = true;
 		}
 
@@ -3177,7 +3251,7 @@ void Object2D::EventHandler() {
 
 	if (not hasStartHold3 and IsMouseButtonPressed(MOUSE_MIDDLE) and HigherObject == this) {
 		if (!mouseCalculated) {
-			mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+			mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 			mouseCalculated = true;
 		}
 
@@ -3188,7 +3262,7 @@ void Object2D::EventHandler() {
 
 	if (mouseReleased1 and startedOnObject1) {
 		if (!mouseCalculated) {
-			mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+			mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 			mouseCalculated = true;
 		}
 
@@ -3196,7 +3270,7 @@ void Object2D::EventHandler() {
 	}
 	if (mouseReleased2 and startedOnObject2) {
 		if (!mouseCalculated) {
-			mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+			mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 			mouseCalculated = true;
 		}
 
@@ -3204,7 +3278,7 @@ void Object2D::EventHandler() {
 	}
 	if (mouseReleased3 and startedOnObject3) {
 		if (!mouseCalculated) {
-			mouseOnObject = PointInObject(SIMPLEUI_CONTEXT::mousePosition);
+			mouseOnObject = PointInObject(GetCurrentContext()->mousePosition);
 			mouseCalculated = true;
 		}
 
@@ -3386,7 +3460,7 @@ void ScrollFrame::CheckAndUpdateCurrentSectors(bool force) {
     SIMPLEUI_CORE::Vector2 fullSize = RealSize;
     SIMPLEUI_CORE::Vector2 fullPos = { CanvasPosition.x * RealSize.x + CanvasPositionOffset.x, CanvasPosition.y * RealSize.y + CanvasPositionOffset.y };
 
-    if (force or lastVisible != Visible or SIMPLEUI_CONTEXT::windowSizeChanged or lastFullSize.x != fullSize.x or lastFullSize.y != fullSize.y or
+    if (force or lastVisible != Visible or GetCurrentContext()->windowSizeChanged or lastFullSize.x != fullSize.x or lastFullSize.y != fullSize.y or
         lastCanvasFullPosition.x != fullPos.x or lastCanvasFullPosition.y != fullPos.y or sectorsDirty) {
         lastFullSize = fullSize;
         lastCanvasFullPosition = fullPos;
@@ -3516,10 +3590,10 @@ void ScrollFrame::Draw(bool posOrSizeChanged) {
             {Origin.x * RealSize.x + OriginOffset.x, Origin.y * RealSize.y + OriginOffset.y}
         };
         
-        SIMPLEUI_CONTEXT::PushClip(clip);
+        GetCurrentContext()->PushClip(clip);
 
         for (auto& [id, ptr] : toUpdateSectors) {
-            if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
+            if (GetCurrentContext()->deletedObjectsByID[id]) continue;
             ptr->inSectorQueue = false;
             if (ptr->Parent != this) continue;
             SecUpd(ptr);
@@ -3530,24 +3604,24 @@ void ScrollFrame::Draw(bool posOrSizeChanged) {
         CheckAndUpdateCurrentSectors();
 
         for (ScrollSector* s : sectorsOnView) {
-            if (s->lastFrameSorted < SIMPLEUI_CONTEXT::framesSinceStart and s->needSort) {
+            if (s->lastFrameSorted < GetCurrentContext()->framesSinceStart and s->needSort) {
                 s->needSort = false;
-                s->lastFrameSorted = SIMPLEUI_CONTEXT::framesSinceStart;
+                s->lastFrameSorted = GetCurrentContext()->framesSinceStart;
                 SortSector(s);
             }
             
             for (auto& [id, ptr] : s->Objects) {
-                if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
+                if (GetCurrentContext()->deletedObjectsByID[id]) continue;
                 ptr->Update(tempRes);
             }
         }
 
         for (auto& [id, ptr] : Tick) {
-            if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
+            if (GetCurrentContext()->deletedObjectsByID[id]) continue;
             ptr->Update(tempRes);
         }
 
-        SIMPLEUI_CONTEXT::PopClip();
+        GetCurrentContext()->PopClip();
     } else {
         for (Instance* child : Children) {
             child->Update(tempRes);
@@ -3611,8 +3685,8 @@ void ScrollFrame::Draw(bool posOrSizeChanged) {
 }
 
 void ScrollFrame::Update(bool posOrSizeChanged) {
-    if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
-    lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+    if (lastUpdateFrame == GetCurrentContext()->framesSinceStart) return;
+    lastUpdateFrame = GetCurrentContext()->framesSinceStart;
 
     if (CanvasSize.x < 0) CanvasSize.x = 0; if (CanvasSize.y < 0) CanvasSize.y = 0;
     if (Direction != 'X' and Direction != 'Y' and Direction != 'B') {
@@ -3620,10 +3694,10 @@ void ScrollFrame::Update(bool posOrSizeChanged) {
     }
 
     EventHandler();
-    if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
+    if (GetCurrentContext()->deletedObjectsByID[UniqueID]) return;
 
     if (lastVisible != Visible) {
-        SIMPLEUI_CONTEXT::sceneDirty = true;
+        GetCurrentContext()->sceneDirty = true;
         lastVisible = Visible;
     }
 
@@ -3635,7 +3709,7 @@ void ScrollFrame::Update(bool posOrSizeChanged) {
     if (posOrSizeChanged or posOrSizeChangedResult or updateWhenWillBeVisible or Rotation != lastRotation) {
         UpdateRealObject2Dsize();
         UpdateRealObject2Dposition();
-        lastFrameUpdatedRealProps = SIMPLEUI_CONTEXT::framesSinceStart;
+        lastFrameUpdatedRealProps = GetCurrentContext()->framesSinceStart;
 
         for (Instance* obj : Children) {
             obj->SetSizePosUpdateFlag();
@@ -3644,7 +3718,7 @@ void ScrollFrame::Update(bool posOrSizeChanged) {
     }
 
     for (auto& [id, ptr] : childrenAddedInFrame) {
-        if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
+        if (GetCurrentContext()->deletedObjectsByID[id]) continue;
         SectorsAddChild(ptr);
     }
 
@@ -3685,7 +3759,7 @@ void ScrollFrame::Update(bool posOrSizeChanged) {
 
             bool enterAllowed = EECenterAllowed();
 
-            if (Visible and ((SIMPLEUI_CONTEXT::HigherObject == this and SIMPLEUI_CONTEXT::PreviousHigherObject != this) or enterAllowed)) {
+            if (Visible and ((GetCurrentContext()->HigherObject == this and GetCurrentContext()->PreviousHigherObject != this) or enterAllowed)) {
                 entered = true;
             }
 
@@ -3926,9 +4000,9 @@ void TextLabel::Draw() {
 
         SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
         if (b.x + b.width + BorderThickness < 0
-            or b.x - BorderThickness > SIMPLEUI_CONTEXT::winWidth
+            or b.x - BorderThickness > GetCurrentContext()->winWidth
             or b.y + b.height + BorderThickness < 0
-            or b.y - BorderThickness > SIMPLEUI_CONTEXT::winHeight) {
+            or b.y - BorderThickness > GetCurrentContext()->winHeight) {
             return;
         }
 
@@ -3984,7 +4058,7 @@ void TextLabel::Draw() {
             if ((needRaster and !queued)) {
                 if (rebuildVisible) rebuildVisibleText();
                 queued = true;
-                SIMPLEUI_CONTEXT::textLabelsToUpdateTexture.push_back(this);
+                GetCurrentContext()->textLabelsToUpdateTexture.push_back(this);
             }
 
             if (rasterFont > 1 and cachedText.id != 0) {
@@ -4034,7 +4108,7 @@ TextLabel* TextLabel::Clone() const {
     i->rebuildVisible = true;
     i->allocFailed = false;
     i->textSizeOnTexture={0,0};
-    SIMPLEUI_CONTEXT::textLabelsToUpdateTexture.push_back(i);
+    GetCurrentContext()->textLabelsToUpdateTexture.push_back(i);
     i->queued = true;
 
     return i;
@@ -4186,7 +4260,7 @@ void TextBox::updateTexture() {
     if (BeginAtlasDraw(cachedText)) {
         if (visibleText != "") {
             SIMPLEUI_GRAPHICS_WRAPS::DrawTextEx(getFont(FontFaceIndex), visibleText.c_str(), { 0.0f, 0.0f }, textParams.z, Spacing, { 255, 255, 255, 255 }, (UsePerSymbolColor and !GlyphsColor.empty() ? &GlyphsColor : nullptr));
-        } else if (CursorIndex == -1 or SIMPLEUI_CONTEXT::FocusedTextBox != this) {
+        } else if (CursorIndex == -1 or GetCurrentContext()->FocusedTextBox != this) {
             SIMPLEUI_GRAPHICS_WRAPS::DrawTextEx(getFont(FontFaceIndex), PlaceholderText.c_str(), { 0.0f, 0.0f }, textParams.z, Spacing, { 255, 255, 255, 255 }, (UsePerSymbolColor and !GlyphsColor.empty() ? &GlyphsColor : nullptr));
         }
         EndAtlasDraw(cachedText);
@@ -4338,9 +4412,9 @@ void TextBox::Draw() {
 
     SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
     if (b.x + b.width + BorderThickness < 0
-        or b.x - BorderThickness > SIMPLEUI_CONTEXT::winWidth
+        or b.x - BorderThickness > GetCurrentContext()->winWidth
         or b.y + b.height + BorderThickness < 0
-        or b.y - BorderThickness > SIMPLEUI_CONTEXT::winHeight) {
+        or b.y - BorderThickness > GetCurrentContext()->winHeight) {
         return;
     }
 
@@ -4350,9 +4424,9 @@ void TextBox::Draw() {
     or (Textured and cachedText.id == 0)
     or lastHideText != HideText
     or lastParams.z != textParams.z
-    or ((SIMPLEUI_CONTEXT::FocusedTextBox == this and lastFocused != this) or (lastFocused == this and SIMPLEUI_CONTEXT::FocusedTextBox != this));
+    or ((GetCurrentContext()->FocusedTextBox == this and lastFocused != this) or (lastFocused == this and GetCurrentContext()->FocusedTextBox != this));
 
-    lastFocused = SIMPLEUI_CONTEXT::FocusedTextBox;
+    lastFocused = GetCurrentContext()->FocusedTextBox;
 
     if (FontFace.isChanged()) {
         FontFaceIndex = getFontIndex(FontFace);
@@ -4414,7 +4488,7 @@ void TextBox::Draw() {
     #endif
 
     if (Textured) {
-        if (cachedText.id != 0 and !(Text.empty() and SIMPLEUI_CONTEXT::FocusedTextBox == this)) {
+        if (cachedText.id != 0 and !(Text.empty() and GetCurrentContext()->FocusedTextBox == this)) {
             SIMPLEUI_CORE::Vector2 sizeToDraw = (Type != TextBoxType::TEXTBOX_RESIZING) ? RealSize : newSize;
 
             SIMPLEUI_CORE::Rectangle sourceRec = {
@@ -4435,7 +4509,7 @@ void TextBox::Draw() {
 
             SIMPLEUI_GRAPHICS_WRAPS::DrawTexturePro(cachedText, RealPos, RealSize, sourceRec, destRec, o, RealRotation, clr, 0);
         }
-    } else if (textParams.z > 1 and !(Text.empty() and SIMPLEUI_CONTEXT::FocusedTextBox == this)) {
+    } else if (textParams.z > 1 and !(Text.empty() and GetCurrentContext()->FocusedTextBox == this)) {
         data.Origin = o;
         data.Rotation = RealRotation;
         data.RealPos = RealPos;
@@ -4448,7 +4522,7 @@ void TextBox::Draw() {
 
         if (visibleText != "") {
             SIMPLEUI_GRAPHICS_WRAPS::DrawTextEx(getFont(FontFaceIndex), visibleText.c_str(), destPos, textParams.z, Spacing, TextColor, (UsePerSymbolColor and !GlyphsColor.empty() ? &GlyphsColor : nullptr), &data);
-        } else if (CursorIndex == -1 or SIMPLEUI_CONTEXT::FocusedTextBox != this) {
+        } else if (CursorIndex == -1 or GetCurrentContext()->FocusedTextBox != this) {
             SIMPLEUI_GRAPHICS_WRAPS::DrawTextEx(getFont(FontFaceIndex), PlaceholderText.c_str(), destPos, textParams.z, Spacing, TextColor, (UsePerSymbolColor and !GlyphsColor.empty() ? &GlyphsColor : nullptr), &data);
         }
     }
@@ -4459,7 +4533,7 @@ void TextBox::Draw() {
     float clipMaxY = RealPos.y + RealSize.y;
 
     if (Text.empty()) {
-        if (CursorVisible and SIMPLEUI_CONTEXT::FocusedTextBox == this) {
+        if (CursorVisible and GetCurrentContext()->FocusedTextBox == this) {
             if (textParams.z > 1) {
                 float sizeY = MeasureTextEx(getFont(FontFaceIndex), "|", textParams.z, Spacing).y;
 
@@ -4501,34 +4575,34 @@ void TextBox::Draw() {
 }
 
 void TextBox::InputHandler() {
-    if (SIMPLEUI_CONTEXT::FocusedTextBox == this and deleteText and ClearOnClick) {
+    if (GetCurrentContext()->FocusedTextBox == this and deleteText and ClearOnClick) {
         Text = "";
         CursorIndex = 0;
         deleteText = false;
         updateCharOffsets();
     }
 
-    CursorTime += SIMPLEUI_CONTEXT::DeltaTime;
+    CursorTime += GetCurrentContext()->DeltaTime;
     if (CursorTime >= CursorCooldown) { CursorVisible = !CursorVisible; CursorTime = 0.0f; }
 
     /* ⬇️ Mouse Inputs ⬇️ */
 
     if (IsMouseButtonPressed(MOUSE_LEFT) and CanClick) {
-        if (PointInObject(SIMPLEUI_CONTEXT::mousePosition) and SIMPLEUI_CONTEXT::FocusedTextBox != this and SIMPLEUI_CONTEXT::HigherObject == this and ClearOnClick) {
+        if (PointInObject(GetCurrentContext()->mousePosition) and GetCurrentContext()->FocusedTextBox != this and GetCurrentContext()->HigherObject == this and ClearOnClick) {
             Text = "";
         }
-        if (SIMPLEUI_CONTEXT::HigherObject != this and SIMPLEUI_CONTEXT::HigherObject) {
-            if (SIMPLEUI_CONTEXT::HigherObject->Class == TEXTBOX) {
-                SIMPLEUI_CONTEXT::FocusedTextBox = static_cast<TextBox*>(SIMPLEUI_CONTEXT::HigherObject);
+        if (GetCurrentContext()->HigherObject != this and GetCurrentContext()->HigherObject) {
+            if (GetCurrentContext()->HigherObject->Class == TEXTBOX) {
+                GetCurrentContext()->FocusedTextBox = static_cast<TextBox*>(GetCurrentContext()->HigherObject);
             } else {
-                SIMPLEUI_CONTEXT::FocusedTextBox = nullptr;
+                GetCurrentContext()->FocusedTextBox = nullptr;
             }
-        } else if (not SIMPLEUI_CONTEXT::HigherObject) {
-            SIMPLEUI_CONTEXT::FocusedTextBox = nullptr;
-        } else if (PointInObject(SIMPLEUI_CONTEXT::mousePosition) and SIMPLEUI_CONTEXT::HigherObject == this) {
+        } else if (not GetCurrentContext()->HigherObject) {
+            GetCurrentContext()->FocusedTextBox = nullptr;
+        } else if (PointInObject(GetCurrentContext()->mousePosition) and GetCurrentContext()->HigherObject == this) {
             CursorTime = 0.0f;
             CursorVisible = true;
-            SIMPLEUI_CONTEXT::FocusedTextBox = this;
+            GetCurrentContext()->FocusedTextBox = this;
 
             std::string text = "";
             if (HideText != '\0') {
@@ -4562,8 +4636,8 @@ void TextBox::InputHandler() {
             float sn = sinf(rad);
             float px = RealPos.x + o.x;
             float py = RealPos.y + o.y;
-            float mdx = SIMPLEUI_CONTEXT::mousePosition.x - px;
-            float mdy = SIMPLEUI_CONTEXT::mousePosition.y - py;
+            float mdx = GetCurrentContext()->mousePosition.x - px;
+            float mdy = GetCurrentContext()->mousePosition.y - py;
             SIMPLEUI_CORE::Vector2 localMouse = { px + mdx * cs - mdy * sn, py + mdx * sn + mdy * cs };
 
             float textStartX = RealPos.x + textParams.x;
@@ -4636,7 +4710,7 @@ void TextBox::InputHandler() {
 
                 bool enterAllowed = EECenterAllowed();
 
-                if (Visible and ((SIMPLEUI_CONTEXT::HigherObject == this and SIMPLEUI_CONTEXT::PreviousHigherObject != this) or enterAllowed)) {
+                if (Visible and ((GetCurrentContext()->HigherObject == this and GetCurrentContext()->PreviousHigherObject != this) or enterAllowed)) {
                     entered = true;
                 }
 
@@ -4689,7 +4763,7 @@ void TextBox::InputHandler() {
 
     /* ⬇️ Keyboard Inputs ⬇️ */
 
-    if (SIMPLEUI_CONTEXT::FocusedTextBox == this and Visible and CanType) {
+    if (GetCurrentContext()->FocusedTextBox == this and Visible and CanType) {
         if (MaxSymbols >= charOffsets.size() - 1 or MaxSymbols < 0) {
             int symbolsLeft = (MaxSymbols < 0 ? MaxSymbolsCap : MaxSymbols) - static_cast<int>(charOffsets.size()) + 1;
             int addedSymbols = 0;
@@ -4725,7 +4799,7 @@ void TextBox::InputHandler() {
         }
     }
 
-    if (SIMPLEUI_CONTEXT::FocusedTextBox == this and Visible and CanType) {
+    if (GetCurrentContext()->FocusedTextBox == this and Visible and CanType) {
         if (IsKeyPressed(KEY_BACKSPACE) or IsKeyRepeated(KEY_BACKSPACE)) {
             if (IsKeyDown(KEY_LEFT_CONTROL)) {
                 if (CursorIndex > 0) {
@@ -5050,13 +5124,13 @@ void TextBox::InputHandler() {
 }
 
 void TextBox::Update(bool posOrSizeChanged) {
-    if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
-    lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+    if (lastUpdateFrame == GetCurrentContext()->framesSinceStart) return;
+    lastUpdateFrame = GetCurrentContext()->framesSinceStart;
 
-    if (SIMPLEUI_CONTEXT::FocusedTextBox != this) { CursorIndex = -1; CursorVisible = false; deleteText = true; }
+    if (GetCurrentContext()->FocusedTextBox != this) { CursorIndex = -1; CursorVisible = false; deleteText = true; }
     
     if (lastVisible != Visible) {
-        SIMPLEUI_CONTEXT::sceneDirty = true;
+        GetCurrentContext()->sceneDirty = true;
         lastVisible = Visible;
     }
 
@@ -5067,13 +5141,13 @@ void TextBox::Update(bool posOrSizeChanged) {
     InputHandler();
 
     EventHandler();
-    if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
+    if (GetCurrentContext()->deletedObjectsByID[UniqueID]) return;
 
     if (posOrSizeChanged or posOrSizeChangedResult or updateWhenWillBeVisible or Rotation != lastRotation) {
         lastRotation = Rotation;
         UpdateRealObject2Dsize();
         UpdateRealObject2Dposition();
-        lastFrameUpdatedRealProps = SIMPLEUI_CONTEXT::framesSinceStart;
+        lastFrameUpdatedRealProps = GetCurrentContext()->framesSinceStart;
     }
 
     SameUpdate();
@@ -5098,7 +5172,7 @@ void TextBox::Update(bool posOrSizeChanged) {
             {Origin.x * RealSize.x + OriginOffset.x, Origin.y * RealSize.y + OriginOffset.y}
         };
         
-        SIMPLEUI_CONTEXT::PushClip(clip);
+        GetCurrentContext()->PushClip(clip);
     }
 
     for (int i = 0; i < Children.size(); i++) {
@@ -5106,7 +5180,7 @@ void TextBox::Update(bool posOrSizeChanged) {
         child->Update(tempRes);
     }
 
-    if (c) SIMPLEUI_CONTEXT::PopClip();
+    if (c) GetCurrentContext()->PopClip();
 };
 
 size_t TextBox::size() {
@@ -5218,14 +5292,14 @@ void ImageLabel::SetImage(const std::string& name) {
         UnloadTextureFromAtlas(tex);
     }
 
-    auto pair = getImage(name);
+    auto pair = GetImage(name);
     if (!pair.first.data) {
         if (imageNotFoundCooldown > 0.5f) {
             imageNotFoundCooldown = 0;
             std::cout << "Image \"" << name << "\" was not found (" << Name << " | " << this << ")" << std::endl;
         }
 
-        imageNotFoundCooldown += SIMPLEUI_CONTEXT::DeltaTime;
+        imageNotFoundCooldown += GetCurrentContext()->DeltaTime;
     }
 
     tex = pair.second;
@@ -5245,7 +5319,7 @@ void ImageLabel::SetImage(const std::string& name) {
 void ImageLabel::GenMipmaps() {
     if (!UseAtlas and notAtlasTexture.id) {
         SIMPLEUI_CORE::GenTextureMipmaps(notAtlasTexture);
-    } 
+    }
 }
 
 void ImageLabel::ClearImage() {
@@ -5275,9 +5349,9 @@ void ImageLabel::Draw() {
 
     SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
     if (b.x + b.width + BorderThickness < 0
-        or b.x - BorderThickness > SIMPLEUI_CONTEXT::winWidth
+        or b.x - BorderThickness > GetCurrentContext()->winWidth
         or b.y + b.height + BorderThickness < 0
-        or b.y - BorderThickness > SIMPLEUI_CONTEXT::winHeight) {
+        or b.y - BorderThickness > GetCurrentContext()->winHeight) {
         return;
     }
 
@@ -5456,9 +5530,9 @@ void TextureLabel::Draw() {
 
         SIMPLEUI_CORE::Rectangle b = GetRotatedBounds();
         if (b.x + b.width + BorderThickness < 0
-            or b.x - BorderThickness > SIMPLEUI_CONTEXT::winWidth
+            or b.x - BorderThickness > GetCurrentContext()->winWidth
             or b.y + b.height + BorderThickness < 0
-            or b.y - BorderThickness > SIMPLEUI_CONTEXT::winHeight) {
+            or b.y - BorderThickness > GetCurrentContext()->winHeight) {
             return;
         }
 
@@ -5579,7 +5653,7 @@ SIMPLEUI_CORE::Vector3 GetTextCFrame(const char* text, FT_TextManagement::FT_Fon
 
 void SIMPLEUI_CONTEXT::CollectDeadObjects() {
     for (int i = 0; i < WillDelete.size(); i++) {
-        // SIMPLEUI_CONTEXT::freeIDs.push_back(WillDelete[i]->UniqueID);
+        //GetCurrentContext()->freeIDs.push_back(WillDelete[i]->UniqueID);
         delete WillDelete[i];
     }
 
@@ -5595,39 +5669,39 @@ void Delete(Instance* ptr) {
 	if (ptr->DestroyCalled) return;
 	ptr->DestroyCalled = true;
 
-	SIMPLEUI_CONTEXT::deletedObjectsByID[ptr->UniqueID] = 1;
+	GetCurrentContext()->deletedObjectsByID[ptr->UniqueID] = 1;
 
-	SIMPLEUI_CONTEXT::sceneDirty = true;
+	GetCurrentContext()->sceneDirty = true;
 
-	auto it = Animate::ActiveSafeAnimationsLinks.find(ptr);
-	if (it != Animate::ActiveSafeAnimationsLinks.end()) {
+	auto it = GetCurrentContext()->ActiveSafeAnimationsLinks.find(ptr);
+	if (it != GetCurrentContext()->ActiveSafeAnimationsLinks.end()) {
 		while (it->second.size()) {
 			Animate::StopAnimation(it->second[0]);
 		}
 
-		Animate::ActiveSafeAnimationsLinks.erase(it);
+		GetCurrentContext()->ActiveSafeAnimationsLinks.erase(it);
 	}
 
-	auto it2 = SIMPLEUI_CONTEXT::SafeActiveSignals.find(ptr);
-	if (it2 != SIMPLEUI_CONTEXT::SafeActiveSignals.end()) {
+	auto it2 = GetCurrentContext()->SafeActiveSignals.find(ptr);
+	if (it2 != GetCurrentContext()->SafeActiveSignals.end()) {
 		for (auto sig : it2->second) {
 			delete sig;
 		}
 
-		SIMPLEUI_CONTEXT::SafeActiveSignals.erase(it2);
+		GetCurrentContext()->SafeActiveSignals.erase(it2);
 	}
 
 	ptr->SetParent(nullptr);
 	ptr->DeleteAllChildren();
 
-	if (ptr == SIMPLEUI_CONTEXT::FocusedTextBox) SIMPLEUI_CONTEXT::FocusedTextBox = nullptr;
-	if (ptr == SIMPLEUI_CONTEXT::HigherObject) SIMPLEUI_CONTEXT::HigherObject = nullptr;
+	if (ptr == GetCurrentContext()->FocusedTextBox) GetCurrentContext()->FocusedTextBox = nullptr;
+	if (ptr == GetCurrentContext()->HigherObject) GetCurrentContext()->HigherObject = nullptr;
 
-	SIMPLEUI_CONTEXT::WillDelete.push_back(ptr);
+	GetCurrentContext()->WillDelete.push_back(ptr);
 }
 
 void DrawFrame(Instance* StartInstance) {
-    SIMPLEUI_CONTEXT::sceneDirty = false;
+    GetCurrentContext()->sceneDirty = false;
 
     std::function<void(Instance*)> GPUdeadRec = [&GPUdeadRec](Instance* parent){
         if (Is2DInheritor(parent)) {
@@ -5647,22 +5721,24 @@ void DrawFrame(Instance* StartInstance) {
         if (SIMPLEUI_CORE::g.needsGpuReload and SDL_GL_GetCurrentContext()) {
             SIMPLEUI_CORE::g.needsGpuReload = false;
 			
-            SIMPLEUI_CONTEXT::rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
-            SIMPLEUI_CONTEXT::currentCustomShader = -1;
+            GetCurrentContext()->rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
+            GetCurrentContext()->currentCustomShader = -1;
 
-            while (!SIMPLEUI_CONTEXT::AtlasArray.empty()) {
-                delete SIMPLEUI_CONTEXT::AtlasArray[0];
+            while (!GetCurrentContext()->AtlasArray.empty()) {
+                delete GetCurrentContext()->AtlasArray[0];
             }
 
+            GetCurrentContext()->AtlasesToDelete.clear();
+
            	RectGPU::Invalidate();
-			SIMPLEUI_CONTEXT::updateStaticShader = true;
+			GetCurrentContext()->updateStaticShader = true;
 
-            SIMPLEUI_CONTEXT::atlasScratch.id = 0;
-            SIMPLEUI_CONTEXT::atlasScratch.texture.id = 0;
-            SIMPLEUI_CONTEXT::atlasScratch.texture.width = 0;
-            SIMPLEUI_CONTEXT::atlasScratch.texture.height = 0;
+            GetCurrentContext()->atlasScratch.id = 0;
+            GetCurrentContext()->atlasScratch.texture.id = 0;
+            GetCurrentContext()->atlasScratch.texture.width = 0;
+            GetCurrentContext()->atlasScratch.texture.height = 0;
 
-            for (auto& [id, grad] : SIMPLEUI_CONTEXT::gradients) {
+            for (auto& [id, grad] : GetCurrentContext()->gradients) {
                 grad->tex.id = 0;
                 grad->tex.size.x = 0;
                 grad->tex.size.y = 0;
@@ -5676,9 +5752,9 @@ void DrawFrame(Instance* StartInstance) {
                 font.layouts.clear();
             }
 
-			FT_TextManagement::GlyphAtlas = nullptr;
+			GetCurrentContext()->GlyphAtlas = nullptr;
 
-            for (auto& [str, pair] : SIMPLEUI_CONTEXT::loadedImages) {
+            for (auto& [str, pair] : GetCurrentContext()->loadedImages) {
                 pair.second = LoadTextureOnAtlas(pair.first);
             }
 
@@ -5686,23 +5762,23 @@ void DrawFrame(Instance* StartInstance) {
         }
     #endif
 
-    if (SIMPLEUI_CORE::g.ownsWindow) {
+    if (SIMPLEUI_CORE::GetCurrentCoreContext()->ownsWindow) {
         SIMPLEUI_CORE::BeginDrawing();
 
         #ifdef SIMPLEUI_MOBILE
-            if (SIMPLEUI_CORE::g.needsGpuReload) {
+            if (SIMPLEUI_CORE::GetCurrentCoreContext()->needsGpuReload) {
                 SIMPLEUI_CORE::EndDrawing();
                 return;
             }
         #endif
 
-        SIMPLEUI_CORE::ClearBackground(SIMPLEUI_CONTEXT::windowColor);
+        SIMPLEUI_CORE::ClearBackground(GetCurrentContext()->windowColor);
     }
 
-    StartInstance->Update(SIMPLEUI_CONTEXT::windowSizeChanged);
+    StartInstance->Update(GetCurrentContext()->windowSizeChanged);
     FlushRectanglesBatch();
 
-    if (SIMPLEUI_CORE::g.ownsWindow) {
+    if (SIMPLEUI_CORE::GetCurrentCoreContext()->ownsWindow) {
         SIMPLEUI_CORE::EndDrawing();
     }
 }
@@ -5719,8 +5795,8 @@ void UpdateHigher(Instance* StartInstance) {
 
 			for (auto sector : scroll->sectorsOnView) {
 				SIMPLEUI_CORE::Vector2 mousePosOnScroll = { 
-					SIMPLEUI_CONTEXT::mousePosition.x - scroll->RealPos.x + scroll->CanvasPosition.x * scroll->RealSize.x + scroll->CanvasPositionOffset.x, 
-					SIMPLEUI_CONTEXT::mousePosition.y - scroll->RealPos.y + scroll->CanvasPosition.y * scroll->RealSize.y + scroll->CanvasPositionOffset.y 
+					GetCurrentContext()->mousePosition.x - scroll->RealPos.x + scroll->CanvasPosition.x * scroll->RealSize.x + scroll->CanvasPositionOffset.x, 
+					GetCurrentContext()->mousePosition.y - scroll->RealPos.y + scroll->CanvasPosition.y * scroll->RealSize.y + scroll->CanvasPositionOffset.y 
 				};
 				if (!(sector->X * SCROLLFRAME_GRID_SIZE <= mousePosOnScroll.x and (sector->X + 1) * SCROLLFRAME_GRID_SIZE > mousePosOnScroll.x and
 					sector->Y * SCROLLFRAME_GRID_SIZE <= mousePosOnScroll.y and (sector->Y + 1) * SCROLLFRAME_GRID_SIZE > mousePosOnScroll.y)) {
@@ -5732,7 +5808,7 @@ void UpdateHigher(Instance* StartInstance) {
 					int nextDepth = localDepth;
 					bool isTarget = false;
 
-					if (SIMPLEUI_CONTEXT::deletedObjectsByID[id]) continue;
+					if (GetCurrentContext()->deletedObjectsByID[id]) continue;
 
 					if (!Is2DInheritor(child)) {
 						if (getTop(child, nextDepth)) {
@@ -5747,7 +5823,7 @@ void UpdateHigher(Instance* StartInstance) {
 
 						if (!obj->Visible) continue;
 						nextDepth = localDepth + 1;
-						if (obj->Active and obj->PointInObject(SIMPLEUI_CONTEXT::mousePosition)) {
+						if (obj->Active and obj->PointInObject(GetCurrentContext()->mousePosition)) {
 							isTarget = true;
 						}
 
@@ -5772,7 +5848,7 @@ void UpdateHigher(Instance* StartInstance) {
 		} else {
 			if (Is2DInheritor(parent)) {
 				Object2D* o = static_cast<Object2D*>(parent);
-				if (o->ClipDescendants and !o->PointInObject(SIMPLEUI_CONTEXT::mousePosition)) return false;
+				if (o->ClipDescendants and !o->PointInObject(GetCurrentContext()->mousePosition)) return false;
 			}
 
 			for (auto it = parent->Children.rbegin(); it != parent->Children.rend(); it++) {
@@ -5794,7 +5870,7 @@ void UpdateHigher(Instance* StartInstance) {
 
 					if (!obj->Visible) continue;
 					nextDepth = localDepth + 1;
-					if (obj->Active and obj->PointInObject(SIMPLEUI_CONTEXT::mousePosition)) {
+					if (obj->Active and obj->PointInObject(GetCurrentContext()->mousePosition)) {
 						isTarget = true;
 					}
 
@@ -5821,8 +5897,8 @@ void UpdateHigher(Instance* StartInstance) {
 	};
 
 	getTop(StartInstance, 0);
-	SIMPLEUI_CONTEXT::PreviousHigherObject = SIMPLEUI_CONTEXT::HigherObject;
-	SIMPLEUI_CONTEXT::HigherObject = best;
+	GetCurrentContext()->PreviousHigherObject = GetCurrentContext()->HigherObject;
+	GetCurrentContext()->HigherObject = best;
 }
 
 
@@ -5833,154 +5909,151 @@ void UpdateHigher(Instance* StartInstance) {
 
 void SIMPLEUI_DEBUG::ToggleFPS() {
     auto upd = []() {
-        if (!labelFPS) return;
+        if (!GetCurrentContext()->labelFPS) return;
 
-        labelFPS->Text = "  " + std::to_string(SIMPLEUI_CONTEXT::accurateFPS) + " FPS  ";
+        GetCurrentContext()->labelFPS->Text = "  " + std::to_string(GetCurrentContext()->accurateFPS) + " FPS  ";
         SIMPLEUI_CORE::Color c =
-            (SIMPLEUI_CONTEXT::accurateFPS > 200) ? SIMPLEUI_CORE::Color{ 153, 255, 204, 255 } :
-            (SIMPLEUI_CONTEXT::accurateFPS > 120) ? SIMPLEUI_CORE::Color{ 0, 255, 0, 255 } :
-            (SIMPLEUI_CONTEXT::accurateFPS > 60) ? SIMPLEUI_CORE::Color{ 255, 255, 102, 255 } :
-            (SIMPLEUI_CONTEXT::accurateFPS > 30) ? SIMPLEUI_CORE::Color{ 255, 178, 102, 255 } :
-            (SIMPLEUI_CONTEXT::accurateFPS > 15) ? SIMPLEUI_CORE::Color{ 255, 102, 102, 255 } :
+            (GetCurrentContext()->accurateFPS > 200) ? SIMPLEUI_CORE::Color{ 153, 255, 204, 255 } :
+            (GetCurrentContext()->accurateFPS > 120) ? SIMPLEUI_CORE::Color{ 0, 255, 0, 255 } :
+            (GetCurrentContext()->accurateFPS > 60) ? SIMPLEUI_CORE::Color{ 255, 255, 102, 255 } :
+            (GetCurrentContext()->accurateFPS > 30) ? SIMPLEUI_CORE::Color{ 255, 178, 102, 255 } :
+            (GetCurrentContext()->accurateFPS > 15) ? SIMPLEUI_CORE::Color{ 255, 102, 102, 255 } :
             SIMPLEUI_CORE::Color{ 255, 0, 0, 255 };
-        labelFPS->TextColor = c;
+        GetCurrentContext()->labelFPS->TextColor = c;
     };
 
-    if (!background) {
-        background = Object2D::New(GetRoot());
-        background->BackgroundTransparency = 0.3;
-        background->BackgroundColor = { 30, 30, 30, 255 };
-        background->BorderColor = { 40, 40, 40, 255 };
-        background->BorderTransparency = 0.5;
-        background->BorderThickness = 2;
-        background->Name = "Frametime debug";
-        background->Active = false;
+    if (!GetCurrentContext()->background) {
+        GetCurrentContext()->background = Object2D::New(GetRoot());
+        GetCurrentContext()->background->BackgroundTransparency = 0.3;
+        GetCurrentContext()->background->BackgroundColor = { 30, 30, 30, 255 };
+        GetCurrentContext()->background->BorderColor = { 40, 40, 40, 255 };
+        GetCurrentContext()->background->BorderTransparency = 0.5;
+        GetCurrentContext()->background->BorderThickness = 2;
+        GetCurrentContext()->background->Name = "Frametime debug";
+        GetCurrentContext()->background->Active = false;
 
         float Y = 0.3;
 #ifdef EXCLUDE_SIMPLEUI_EXTENSION
         Y = 0.05;
 #endif
 
-        background->Size = { 0.2, Y };
-        background->Position = { 0.8, 0 };
-        background->PositionOffset = { -3, 3 };
-        background->ZIndex = 10000000;
-        background->Visible = false;
-        background->Roundness = 0.075;
+        GetCurrentContext()->background->Size = { 0.2, Y };
+        GetCurrentContext()->background->Position = { 0.8, 0 };
+        GetCurrentContext()->background->PositionOffset = { -3, 3 };
+        GetCurrentContext()->background->ZIndex = 10000000;
+        GetCurrentContext()->background->Visible = false;
+        GetCurrentContext()->background->Roundness = 0.075;
     }
 
-    if (!labelFPS and background) {
-        labelFPS = TextLabel::New(background);
-        labelFPS->BackgroundTransparency = 0.9;
-        labelFPS->BackgroundColor = { 0, 0, 0, 255 };
-        labelFPS->TextSize = -1;
-        labelFPS->Name = "FPS label";
-        labelFPS->Active = false;
+    if (!GetCurrentContext()->labelFPS and GetCurrentContext()->background) {
+        GetCurrentContext()->labelFPS = TextLabel::New(GetCurrentContext()->background);
+        GetCurrentContext()->labelFPS->BackgroundTransparency = 0.9;
+        GetCurrentContext()->labelFPS->BackgroundColor = { 0, 0, 0, 255 };
+        GetCurrentContext()->labelFPS->TextSize = -1;
+        GetCurrentContext()->labelFPS->Name = "FPS label";
+        GetCurrentContext()->labelFPS->Active = false;
 
         float Y = 0.15;
 #ifdef EXCLUDE_SIMPLEUI_EXTENSION
         Y = 1;
 #endif
 
-        labelFPS->Size = { 1, Y };
-        labelFPS->Roundness = 0.3;
+        GetCurrentContext()->labelFPS->Size = { 1, Y };
+        GetCurrentContext()->labelFPS->Roundness = 0.3;
 
-        ChangedSignal<long>::New(SIMPLEUI_CONTEXT::accurateFPS, [upd]() {
-            static int last = 0;
-            if (last != SIMPLEUI_CONTEXT::accurateFPS or last == 0) {
-                upd();
-            }
+        ChangedSignal<long>::New(GetCurrentContext()->accurateFPS, [upd]() {
+            upd();
         });
     }
 
 #ifndef EXCLUDE_SIMPLEUI_EXTENSION
-    if (!msGRAPH and background) {
-        msGRAPH = GraphBuilder::New(background);
-        msGRAPH->Size = { 0.9, 0.78 };
-        msGRAPH->Position = { 0.05, 0.2 };
-        msGRAPH->BackgroundTransparency = 0.9;
-        msGRAPH->BackgroundColor = { 0, 0, 0, 255 };
-        msGRAPH->Roundness = 0.1;
-        msGRAPH->Name = "Frametime graph";
-        msGRAPH->IndependentValuesX = true;
-        msSEQ = msGRAPH->CreateSequence("s");
-        msGRAPH->SetSequenceThickness(msSEQ, 2);
-        msGRAPH->SetSequenceColor(msSEQ, SIMPLEUI_CORE::Color{190, 190, 190, 255});
-        msGRAPH->MinimalValueToTextFunction([](long double value) {
+    if (!GetCurrentContext()->msGRAPH and GetCurrentContext()->background) {
+        GetCurrentContext()->msGRAPH = GraphBuilder::New(GetCurrentContext()->background);
+        GetCurrentContext()->msGRAPH->Size = { 0.9, 0.78 };
+        GetCurrentContext()->msGRAPH->Position = { 0.05, 0.2 };
+        GetCurrentContext()->msGRAPH->BackgroundTransparency = 0.9;
+        GetCurrentContext()->msGRAPH->BackgroundColor = { 0, 0, 0, 255 };
+        GetCurrentContext()->msGRAPH->Roundness = 0.1;
+        GetCurrentContext()->msGRAPH->Name = "Frametime graph";
+        GetCurrentContext()->msGRAPH->IndependentValuesX = true;
+        GetCurrentContext()->msSEQ = GetCurrentContext()->msGRAPH->CreateSequence("s");
+        GetCurrentContext()->msGRAPH->SetSequenceThickness(GetCurrentContext()->msSEQ, 2);
+        GetCurrentContext()->msGRAPH->SetSequenceColor(GetCurrentContext()->msSEQ, SIMPLEUI_CORE::Color{190, 190, 190, 255});
+        GetCurrentContext()->msGRAPH->MinimalValueToTextFunction([](long double value) {
             char buf[32];
             std::snprintf(buf, sizeof(buf), "%.2Lf", value * 1000);
             std::string s = buf;
             return s + " ms ";
         });
-        msGRAPH->MaximalValueToTextFunction([](long double value) { 
+        GetCurrentContext()->msGRAPH->MaximalValueToTextFunction([](long double value) { 
             char buf[32];
             std::snprintf(buf, sizeof(buf), "%.2Lf", value * 1000);
             std::string s = buf;
             return s + " ms ";
         });
-        msGRAPH->SizeOfLeftInfo = { 0, 0.3 };
-        msGRAPH->TextColor = { 190, 190, 190, 255 };
+        GetCurrentContext()->msGRAPH->SizeOfLeftInfo = { 0, 0.3 };
+        GetCurrentContext()->msGRAPH->TextColor = { 190, 190, 190, 255 };
 
-        size_t seq = msGRAPH->CreateSequence("s");
-        msGRAPH->SetSequenceThickness(seq, 2);
-        msGRAPH->SetSequenceColor(seq, SIMPLEUI_CORE::Color{ 170, 0, 0, 255 });
-        msGRAPH->AddValueToSequence(seq, 0.017);
-        msGRAPH->AddValueToSequence(seq, 0.017);
+        size_t seq = GetCurrentContext()->msGRAPH->CreateSequence("s");
+        GetCurrentContext()->msGRAPH->SetSequenceThickness(seq, 2);
+        GetCurrentContext()->msGRAPH->SetSequenceColor(seq, SIMPLEUI_CORE::Color{ 170, 0, 0, 255 });
+        GetCurrentContext()->msGRAPH->AddValueToSequence(seq, 0.017);
+        GetCurrentContext()->msGRAPH->AddValueToSequence(seq, 0.017);
     }
 #endif
 
     upd();
 
-    if (background) {
-        background->Visible = !background->Visible;
-        fpsVisible = background->Visible;
+    if (GetCurrentContext()->background) {
+        GetCurrentContext()->background->Visible = !GetCurrentContext()->background->Visible;
+        GetCurrentContext()->fpsVisible = GetCurrentContext()->background->Visible;
     }
 }
 
 void SIMPLEUI_DEBUG::updateGraph() {
 #ifndef EXCLUDE_SIMPLEUI_EXTENSION
-    if (!msGRAPH or !msGRAPH->Visible) {
-        msBuffer.clear();
-        msAccum = 0.0;
+    if (!GetCurrentContext()->msGRAPH or !GetCurrentContext()->msGRAPH->Visible) {
+        GetCurrentContext()->msBuffer.clear();
+        GetCurrentContext()->msAccum = 0.0;
         return;
     }
 
-    msBuffer.push_back(SIMPLEUI_CONTEXT::DeltaTime);
-    msAccum += SIMPLEUI_CONTEXT::DeltaTime;
+    GetCurrentContext()->msBuffer.push_back(GetCurrentContext()->DeltaTime);
+    GetCurrentContext()->msAccum += GetCurrentContext()->DeltaTime;
 
-    if (msAccum < msFlushInterval) return;
+    if (GetCurrentContext()->msAccum < GetCurrentContext()->msFlushInterval) return;
 
-    size_t current = msGRAPH->GetSequenceValues(msSEQ).size();
-    size_t incoming = std::min(msBuffer.size(), msMaxPoints);
-    size_t skip = msBuffer.size() - incoming;
+    size_t current = GetCurrentContext()->msGRAPH->GetSequenceValues(GetCurrentContext()->msSEQ).size();
+    size_t incoming = std::min(GetCurrentContext()->msBuffer.size(), GetCurrentContext()->msMaxPoints);
+    size_t skip = GetCurrentContext()->msBuffer.size() - incoming;
 
-    size_t overflow = (current + incoming > msMaxPoints) ? current + incoming - msMaxPoints : 0;
+    size_t overflow = (current + incoming > GetCurrentContext()->msMaxPoints) ? current + incoming - GetCurrentContext()->msMaxPoints : 0;
     for (size_t i = 0; i < overflow; i++) {
-        msGRAPH->RemoveIndexFromSequence(msSEQ, 0);
+        GetCurrentContext()->msGRAPH->RemoveIndexFromSequence(GetCurrentContext()->msSEQ, 0);
     }
 
-    for (size_t i = skip; i < msBuffer.size(); i++) {
-        msGRAPH->AddValueToSequence(msSEQ, msBuffer[i]);
+    for (size_t i = skip; i < GetCurrentContext()->msBuffer.size(); i++) {
+        GetCurrentContext()->msGRAPH->AddValueToSequence(GetCurrentContext()->msSEQ, GetCurrentContext()->msBuffer[i]);
     }
 
-    msBuffer.clear();
-    msAccum = 0.0;
+    GetCurrentContext()->msBuffer.clear();
+    GetCurrentContext()->msAccum = 0.0;
 #endif
 }
 
 void SIMPLEUI_DEBUG::ToggleFrameTimeGraph() {
-    if (!SIMPLEUI_CONTEXT::ALLOW_DEBUG) return;
+    if (!GetCurrentContext()->ALLOW_DEBUG) return;
 #ifndef EXCLUDE_SIMPLEUI_EXTENSION
     ToggleFPS();
-    if (msGRAPH) {
-        msGRAPH->Visible = !msGRAPH->Visible;
+    if (GetCurrentContext()->msGRAPH) {
+        GetCurrentContext()->msGRAPH->Visible = !GetCurrentContext()->msGRAPH->Visible;
 
-        if (labelFPS) {
-            labelFPS->Size.y = msGRAPH->Visible ? 0.15 : 1;
+        if (GetCurrentContext()->labelFPS) {
+            GetCurrentContext()->labelFPS->Size.y = GetCurrentContext()->msGRAPH->Visible ? 0.15 : 1;
         }
 
-        if (background) {
-            background->Size.y = msGRAPH->Visible ? 0.3 : 0.05;
+        if (GetCurrentContext()->background) {
+            GetCurrentContext()->background->Size.y = GetCurrentContext()->msGRAPH->Visible ? 0.3 : 0.05;
         }
     }
     ToggleFPS();
@@ -5988,36 +6061,36 @@ void SIMPLEUI_DEBUG::ToggleFrameTimeGraph() {
 }
 
 void SIMPLEUI_DEBUG::Print(const std::string& text) {
-    if (!console) { textQueue.push_back(text); return; }
-    TextLabel* sas = TextLabel::New(console);
+    if (!GetCurrentContext()->console) { GetCurrentContext()->textQueue.push_back(text); return; }
+    TextLabel* sas = TextLabel::New(GetCurrentContext()->console);
     sas->BackgroundTransparency = 1;
-    sas->TextColor = typeColor[currentColor]; sas->TextSize = -1;
-    sas->FontFace = SIMPLEUI_CONTEXT::BASIC_FONT_NAME;
+    sas->TextColor = typeColor[GetCurrentContext()->currentColor]; sas->TextSize = -1;
+    sas->FontFace = GetCurrentContext()->BASIC_FONT_NAME;
     sas->TextAnchor = TextAnchorEnum::W;
-    int n = console->Children.size();
+    int n = GetCurrentContext()->console->Children.size();
     sas->Name = std::to_string(n);
     sas->Text = text;
     sas->Size = SIMPLEUI_CORE::Vector2{ 1, 0.05 };
     sas->Position = SIMPLEUI_CORE::Vector2{ 0, 0.05f * (n - 1) };
-    console->CanvasSize.y += 0.05 - (n > 20 ? 0 : 0.05);
-    console->CanvasPosition.y = console->CanvasSize.y - 1;
+    GetCurrentContext()->console->CanvasSize.y += 0.05 - (n > 20 ? 0 : 0.05);
+    GetCurrentContext()->console->CanvasPosition.y = GetCurrentContext()->console->CanvasSize.y - 1;
 }
 
 int SIMPLEUI_DEBUG::getCurrentMaxFPS() {
-    return typeFPS[currentFPSindex] == 0 ? SIMPLEUI_CORE::GetMonitorRefreshRate(SIMPLEUI_CORE::GetCurrentMonitor()) : typeFPS[currentFPSindex];
+    return typeFPS[GetCurrentContext()->currentFPSindex] == 0 ? SIMPLEUI_CORE::GetMonitorRefreshRate(SIMPLEUI_CORE::GetCurrentMonitor()) : typeFPS[GetCurrentContext()->currentFPSindex];
 }
 
 void SIMPLEUI_DEBUG::initDebug() {
-    if (debugMenu) return;
-    debugMenu = Object2D::New(GetRoot());
-    debugMenu->Size = SIMPLEUI_CORE::Vector2{ 1,1 };
-    debugMenu->BackgroundTransparency = 0.9;
-    debugMenu->BackgroundColor = DefaultDebugColor;
-    debugMenu->Visible = false;
-    debugMenu->ZIndex = 100000;
-    debugMenu->Name = "debugMenu";
+    if (GetCurrentContext()->debugMenu) return;
+    GetCurrentContext()->debugMenu = Object2D::New(GetRoot());
+    GetCurrentContext()->debugMenu->Size = SIMPLEUI_CORE::Vector2{ 1,1 };
+    GetCurrentContext()->debugMenu->BackgroundTransparency = 0.9;
+    GetCurrentContext()->debugMenu->BackgroundColor = DefaultDebugColor;
+    GetCurrentContext()->debugMenu->Visible = false;
+    GetCurrentContext()->debugMenu->ZIndex = 100000;
+    GetCurrentContext()->debugMenu->Name = "debugMenu";
 
-    TextLabel* lowerName = TextLabel::New(debugMenu);
+    TextLabel* lowerName = TextLabel::New(GetCurrentContext()->debugMenu);
     lowerName->Name = "debugName";
     lowerName->Text = "(F2) Debug Menu";
     lowerName->BackgroundColor = { 0,0,0,255 };
@@ -6027,13 +6100,13 @@ void SIMPLEUI_DEBUG::initDebug() {
     lowerName->Size = SIMPLEUI_CORE::Vector2{ 0.24, 0.1 };
     lowerName->TextAnchor = TextAnchorEnum::SE;
     lowerName->BackgroundTransparency = 1;
-    lowerName->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    lowerName->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
 
     /************************
     *       Settings        *
     ************************/
 
-    Object2D* SettingsFrame = Object2D::New(debugMenu);
+    Object2D* SettingsFrame = Object2D::New(GetCurrentContext()->debugMenu);
     SettingsFrame->Size = SIMPLEUI_CORE::Vector2{ 0.4, 0.25 };
     SettingsFrame->Position = SIMPLEUI_CORE::Vector2{ 0.04, 0.03 };
     SettingsFrame->BackgroundTransparency = 0.2;
@@ -6053,7 +6126,7 @@ void SIMPLEUI_DEBUG::initDebug() {
     SettingsName->TextAnchor = TextAnchorEnum::CENTER;
     SettingsName->BackgroundTransparency = 1;
     SettingsName->BackgroundColor = { 0,0,0,255 };
-    SettingsName->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    SettingsName->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
 
     TextLabel* AnimLabel = TextLabel::New(SettingsFrame);
     AnimLabel->Size = SIMPLEUI_CORE::Vector2{ 0.7, 0.2 };
@@ -6064,21 +6137,21 @@ void SIMPLEUI_DEBUG::initDebug() {
     AnimLabel->TextAnchor = TextAnchorEnum::W;
     AnimLabel->TextSize = -1;
     AnimLabel->TextColor = DefaultDebugColor;
-    AnimLabel->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    AnimLabel->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     AnimLabel->Name = "animLabel";
 
     TextLabel* AnimButton = TextLabel::New(SettingsFrame);
     AnimButton->Size = SIMPLEUI_CORE::Vector2{ 0.19, 0.15 };
-    AnimButton->BackgroundColor = Animations ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 };
+    AnimButton->BackgroundColor = GetCurrentContext()->animations ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 };
     AnimButton->Position = SIMPLEUI_CORE::Vector2{ 0.8, 0.125 };
-    AnimButton->Text = Animations ? " On " : " Off ";
+    AnimButton->Text = GetCurrentContext()->animations ? " On " : " Off ";
     AnimButton->TextAnchor = TextAnchorEnum::W;
     AnimButton->TextSize = -1;
     AnimButton->TextColor = { 0,0,0,255 };
-    AnimButton->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    AnimButton->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     AnimButton->Name = "animButton";
     AnimButton->Active = true;
-    AnimButton->AddEvent(MOUSE_CLICK, [](Instance* t) {Animations = !Animations; }, MOUSE_LEFT);
+    AnimButton->AddEvent(MOUSE_CLICK, [](Instance* t) {GetCurrentContext()->animations = !GetCurrentContext()->animations; }, MOUSE_LEFT);
     AnimButton->Roundness = 0.3;
 
     TextLabel* LGMlabel = TextLabel::New(SettingsFrame);
@@ -6090,21 +6163,21 @@ void SIMPLEUI_DEBUG::initDebug() {
     LGMlabel->TextAnchor = TextAnchorEnum::W;
     LGMlabel->TextSize = -1;
     LGMlabel->TextColor = DefaultDebugColor;
-    LGMlabel->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    LGMlabel->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     LGMlabel->Name = "LGMlabel";
 
     TextLabel* LGMbutton = TextLabel::New(SettingsFrame);
     LGMbutton->Size = SIMPLEUI_CORE::Vector2{ 0.19, 0.15 };
-    LGMbutton->BackgroundColor = lowGraphicsMode ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 };
+    LGMbutton->BackgroundColor = GetCurrentContext()->lowGraphicsMode ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 };
     LGMbutton->Position = SIMPLEUI_CORE::Vector2{ 0.8, 0.325 };
-    LGMbutton->Text = lowGraphicsMode ? " On " : " Off ";
+    LGMbutton->Text = GetCurrentContext()->lowGraphicsMode ? " On " : " Off ";
     LGMbutton->TextAnchor = TextAnchorEnum::W;
     LGMbutton->TextSize = -1;
     LGMbutton->TextColor = { 0,0,0,255 };
-    LGMbutton->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    LGMbutton->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     LGMbutton->Name = "LGMbutton";
     LGMbutton->Active = true;
-    LGMbutton->AddEvent(MOUSE_CLICK, [](Instance* t) {lowGraphicsMode = !lowGraphicsMode; }, MOUSE_LEFT);
+    LGMbutton->AddEvent(MOUSE_CLICK, [](Instance* t) {GetCurrentContext()->lowGraphicsMode = !GetCurrentContext()->lowGraphicsMode; }, MOUSE_LEFT);
     LGMbutton->Roundness = 0.3;
 
     TextLabel* FPSlabel = TextLabel::New(SettingsFrame);
@@ -6116,7 +6189,7 @@ void SIMPLEUI_DEBUG::initDebug() {
     FPSlabel->TextAnchor = TextAnchorEnum::W;
     FPSlabel->TextSize = -1;
     FPSlabel->TextColor = DefaultDebugColor;
-    FPSlabel->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    FPSlabel->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     FPSlabel->Name = "FPSlabel";
 
     Object2D* FPSframe = TextLabel::New(SettingsFrame);
@@ -6136,21 +6209,21 @@ void SIMPLEUI_DEBUG::initDebug() {
     FPSleft->TextAnchor = TextAnchorEnum::CENTER;
     FPSleft->TextSize = -1;
     FPSleft->TextColor = DefaultDebugColor;
-    FPSleft->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    FPSleft->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     FPSleft->Name = "FPSleft";
     FPSleft->Active = true;
-    FPSleft->AddEvent(MOUSE_CLICK, [](Instance* t) { currentFPSindex--; currentFPSindex += 4; currentFPSindex = currentFPSindex % 4; }, MOUSE_LEFT);
+    FPSleft->AddEvent(MOUSE_CLICK, [](Instance* t) { GetCurrentContext()->currentFPSindex--; GetCurrentContext()->currentFPSindex += 4; GetCurrentContext()->currentFPSindex = GetCurrentContext()->currentFPSindex % 4; }, MOUSE_LEFT);
 
     TextLabel* FPSquantity = TextLabel::New(FPSframe);
     FPSquantity->Size = SIMPLEUI_CORE::Vector2{ 0.5, 1 };
     FPSquantity->BackgroundTransparency = 1;
     FPSquantity->BackgroundColor = { 0,0,0,255 };
     FPSquantity->Position = SIMPLEUI_CORE::Vector2{ 0.25, 0 };
-    std::ostringstream st; st << " " << typeFPS[currentFPSindex] << " ";
-    FPSquantity->Text = currentFPSindex == 2 ? "FULL" : ((currentFPSindex == 3) ? "V-SYNC" : st.str());
+    std::ostringstream st; st << " " << typeFPS[GetCurrentContext()->currentFPSindex] << " ";
+    FPSquantity->Text = GetCurrentContext()->currentFPSindex == 2 ? "FULL" : ((GetCurrentContext()->currentFPSindex == 3) ? "V-SYNC" : st.str());
     FPSquantity->TextSize = -1;
     FPSquantity->TextColor = DefaultDebugColor;
-    FPSquantity->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    FPSquantity->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     FPSquantity->Name = "FPSquantity";
 
     TextLabel* FPSright = TextLabel::New(FPSframe);
@@ -6162,10 +6235,10 @@ void SIMPLEUI_DEBUG::initDebug() {
     FPSright->TextAnchor = TextAnchorEnum::CENTER;
     FPSright->TextSize = -1;
     FPSright->TextColor = DefaultDebugColor;
-    FPSright->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    FPSright->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     FPSright->Name = "FPSright";
     FPSright->Active = true;
-    FPSright->AddEvent(MOUSE_CLICK, [](Instance* t) { currentFPSindex++; currentFPSindex += 4; currentFPSindex = currentFPSindex % 4; }, MOUSE_LEFT);
+    FPSright->AddEvent(MOUSE_CLICK, [](Instance* t) { GetCurrentContext()->currentFPSindex++; GetCurrentContext()->currentFPSindex += 4; GetCurrentContext()->currentFPSindex = GetCurrentContext()->currentFPSindex % 4; }, MOUSE_LEFT);
 
     TextLabel* Colorlabel = TextLabel::New(SettingsFrame);
     Colorlabel->Size = SIMPLEUI_CORE::Vector2{ 0.65, 0.2 };
@@ -6176,7 +6249,7 @@ void SIMPLEUI_DEBUG::initDebug() {
     Colorlabel->TextAnchor = TextAnchorEnum::W;
     Colorlabel->TextSize = -1;
     Colorlabel->TextColor = DefaultDebugColor;
-    Colorlabel->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    Colorlabel->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     Colorlabel->Name = "Colorlabel";
 
     Object2D* Colorframe = TextLabel::New(SettingsFrame);
@@ -6196,10 +6269,10 @@ void SIMPLEUI_DEBUG::initDebug() {
     Colorleft->TextAnchor = TextAnchorEnum::CENTER;
     Colorleft->TextSize = -1;
     Colorleft->TextColor = DefaultDebugColor;
-    Colorleft->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    Colorleft->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     Colorleft->Name = "Colorleft";
     Colorleft->Active = true;
-    Colorleft->AddEvent(MOUSE_CLICK, [](Instance* t) { currentColor--; currentColor += 9; currentColor = currentColor % 9; }, MOUSE_LEFT);
+    Colorleft->AddEvent(MOUSE_CLICK, [](Instance* t) { GetCurrentContext()->currentColor--; GetCurrentContext()->currentColor += 9; GetCurrentContext()->currentColor = GetCurrentContext()->currentColor % 9; }, MOUSE_LEFT);
 
     Object2D* ColorBlock = TextLabel::New(Colorframe);
     ColorBlock->Size = SIMPLEUI_CORE::Vector2{ 0.5, 0.8 };
@@ -6217,16 +6290,16 @@ void SIMPLEUI_DEBUG::initDebug() {
     Colorright->TextAnchor = TextAnchorEnum::CENTER;
     Colorright->TextSize = -1;
     Colorright->TextColor = DefaultDebugColor;
-    Colorright->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    Colorright->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
     Colorright->Name = "Colorright";
     Colorright->Active = true;
-    Colorright->AddEvent(MOUSE_CLICK, [](Instance* t) { currentColor++; currentColor += 9; currentColor = currentColor % 9; }, MOUSE_LEFT);
+    Colorright->AddEvent(MOUSE_CLICK, [](Instance* t) { GetCurrentContext()->currentColor++; GetCurrentContext()->currentColor += 9; GetCurrentContext()->currentColor = GetCurrentContext()->currentColor % 9; }, MOUSE_LEFT);
 
     /******************
     *       logs      *
     ******************/
 
-    Object2D* LogsFrame = Object2D::New(debugMenu);
+    Object2D* LogsFrame = Object2D::New(GetCurrentContext()->debugMenu);
     LogsFrame->Size = SIMPLEUI_CORE::Vector2{ 0.4, 0.6 };
     LogsFrame->Position = SIMPLEUI_CORE::Vector2{ 0.04, 0.3 };
     LogsFrame->BackgroundTransparency = 0.2;
@@ -6245,39 +6318,39 @@ void SIMPLEUI_DEBUG::initDebug() {
     LogsName->Size = SIMPLEUI_CORE::Vector2{ 0.8, 0.055 };
     LogsName->TextAnchor = TextAnchorEnum::CENTER;
     LogsName->BackgroundTransparency = 1;
-    LogsName->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    LogsName->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
 
-    console = ScrollFrame::New(LogsFrame);
-    console->BackgroundColor = { 0,0,0,255 };
-    console->BackgroundTransparency = 0.1;
-    console->BorderThickness = 3;
-    console->BorderColor = DefaultDebugColor;
-    console->Size = SIMPLEUI_CORE::Vector2{ 1, 0.93 };
-    console->Position = SIMPLEUI_CORE::Vector2{ 0, 0.07 };
-    console->SliderColor = { 255,255,255,255 };
-    console->Name = "consoleLogs";
-    console->Active = true;
+    GetCurrentContext()->console = ScrollFrame::New(LogsFrame);
+    GetCurrentContext()->console->BackgroundColor = { 0,0,0,255 };
+    GetCurrentContext()->console->BackgroundTransparency = 0.1;
+    GetCurrentContext()->console->BorderThickness = 3;
+    GetCurrentContext()->console->BorderColor = DefaultDebugColor;
+    GetCurrentContext()->console->Size = SIMPLEUI_CORE::Vector2{ 1, 0.93 };
+    GetCurrentContext()->console->Position = SIMPLEUI_CORE::Vector2{ 0, 0.07 };
+    GetCurrentContext()->console->SliderColor = { 255,255,255,255 };
+    GetCurrentContext()->console->Name = "consoleLogs";
+    GetCurrentContext()->console->Active = true;
     Print("Debug inited");
-    for (int i = 0; i < textQueue.size(); i++) {
-        Print(textQueue[i]);
+    for (int i = 0; i < GetCurrentContext()->textQueue.size(); i++) {
+        Print(GetCurrentContext()->textQueue[i]);
     }
-    textQueue.clear();
+    GetCurrentContext()->textQueue.clear();
 
     /********************
     * Objects hierarchy *
     ********************/
 
-    treeFrame = Object2D::New(debugMenu);
-    treeFrame->Size = SIMPLEUI_CORE::Vector2{ 0.49, 0.87 };
-    treeFrame->Position = SIMPLEUI_CORE::Vector2{ 0.47, 0.03 };
-    treeFrame->BackgroundTransparency = 0.2;
-    treeFrame->BackgroundColor = { 0,0,0,255 };
-    treeFrame->BorderColor = DefaultDebugColor;
-    treeFrame->BorderThickness = 3;
-    treeFrame->Name = "treeFrame";
-    treeFrame->Active = true;
+    GetCurrentContext()->treeFrame = Object2D::New(GetCurrentContext()->debugMenu);
+    GetCurrentContext()->treeFrame->Size = SIMPLEUI_CORE::Vector2{ 0.49, 0.87 };
+    GetCurrentContext()->treeFrame->Position = SIMPLEUI_CORE::Vector2{ 0.47, 0.03 };
+    GetCurrentContext()->treeFrame->BackgroundTransparency = 0.2;
+    GetCurrentContext()->treeFrame->BackgroundColor = { 0,0,0,255 };
+    GetCurrentContext()->treeFrame->BorderColor = DefaultDebugColor;
+    GetCurrentContext()->treeFrame->BorderThickness = 3;
+    GetCurrentContext()->treeFrame->Name = "treeFrame";
+    GetCurrentContext()->treeFrame->Active = true;
 
-    TextLabel* treeName = TextLabel::New(treeFrame);
+    TextLabel* treeName = TextLabel::New(GetCurrentContext()->treeFrame);
     treeName->Name = "treeName";
     treeName->Text = "Objects hierarchy";
     treeName->TextSize = -1;
@@ -6287,9 +6360,9 @@ void SIMPLEUI_DEBUG::initDebug() {
     treeName->Size = SIMPLEUI_CORE::Vector2{ 0.8, 0.055 };
     treeName->TextAnchor = TextAnchorEnum::CENTER;
     treeName->BackgroundTransparency = 1;
-    treeName->FontFace = SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME;
+    treeName->FontFace = GetCurrentContext()->DEBUG_MENU_FONT_NAME;
 
-    Object2D* manageMenu = Object2D::New(treeFrame);
+    Object2D* manageMenu = Object2D::New(GetCurrentContext()->treeFrame);
     manageMenu->Name = "manageMenu";
     manageMenu->Position = SIMPLEUI_CORE::Vector2{ 0, 0.06 };
     manageMenu->Size = SIMPLEUI_CORE::Vector2{ 1, 0.05 };
@@ -6305,7 +6378,7 @@ void SIMPLEUI_DEBUG::initDebug() {
     way->Direction = 'X';
     way->SliderColor = { 255,255,255,255 };
 
-    ScrollFrame* treeScroll = ScrollFrame::New(treeFrame);
+    ScrollFrame* treeScroll = ScrollFrame::New(GetCurrentContext()->treeFrame);
     treeScroll->Name = "treeScroll";
     treeScroll->Position = SIMPLEUI_CORE::Vector2{ 0, 0.12 };
     treeScroll->Size = SIMPLEUI_CORE::Vector2{ 0.5, 0.88 };
@@ -6317,7 +6390,9 @@ void SIMPLEUI_DEBUG::initDebug() {
     *  Events Handler   *
     ********************/
 
-    SafeChangedSignal<int>::New(debugMenu, currentColor, [treeScroll, way, manageMenu, treeName, LogsName, LogsFrame, lowerName, Colorright, ColorBlock, Colorleft, Colorlabel, FPSright, FPSquantity, FPSleft, FPSlabel, LGMlabel, AnimLabel, SettingsName, SettingsFrame]() {
+    SafeChangedSignal<int>::New(GetCurrentContext()->debugMenu, GetCurrentContext()->currentColor, [treeScroll, way, manageMenu, treeName, LogsName, LogsFrame, lowerName, Colorright, ColorBlock, Colorleft, Colorlabel, FPSright, FPSquantity, FPSleft, FPSlabel, LGMlabel, AnimLabel, SettingsName, SettingsFrame]() {
+        int currentColor = GetCurrentContext()->currentColor;
+
         Colorright->TextColor = typeColor[currentColor];
         ColorBlock->BackgroundColor = typeColor[currentColor];
         Colorleft->TextColor = typeColor[currentColor];
@@ -6331,14 +6406,14 @@ void SIMPLEUI_DEBUG::initDebug() {
         SettingsName->TextColor = typeColor[currentColor];
         SettingsFrame->BorderColor = typeColor[currentColor];
         lowerName->TextColor = typeColor[currentColor];
-        debugMenu->BackgroundColor = typeColor[currentColor];
-        console->BorderColor = typeColor[currentColor];
+        GetCurrentContext()->debugMenu->BackgroundColor = typeColor[currentColor];
+        GetCurrentContext()->console->BorderColor = typeColor[currentColor];
         LogsFrame->BorderColor = typeColor[currentColor];
         LogsName->TextColor = typeColor[currentColor];
-        treeFrame->BorderColor = typeColor[currentColor];
+        GetCurrentContext()->treeFrame->BorderColor = typeColor[currentColor];
         treeName->TextColor = typeColor[currentColor];
         manageMenu->BorderColor = typeColor[currentColor];
-        for (Instance* obj : console->Children) {
+        for (Instance* obj : GetCurrentContext()->console->Children) {
             if (obj->Class == TEXTLABEL) {
                 TextLabel* t = static_cast<TextLabel*>(obj);
                 if (t) {
@@ -6364,84 +6439,82 @@ void SIMPLEUI_DEBUG::initDebug() {
         }
     });
 
-    SafeChangedSignal<int>::New(debugMenu, currentFPSindex, [FPSquantity]() { SIMPLEUI_CORE::SetTargetFPS(getCurrentMaxFPS()); std::ostringstream s; s << " " << typeFPS[currentFPSindex] << " "; FPSquantity->Text = currentFPSindex == 2 ? "FULL" : ((currentFPSindex == 3) ? "V-SYNC" : s.str()); });
-    SafeChangedSignal<bool>::New(debugMenu, Animations, [AnimButton]() { AnimButton->BackgroundColor = Animations ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 }; AnimButton->Text = Animations ? " On " : " Off ";});
-    SafeChangedSignal<bool>::New(debugMenu, lowGraphicsMode, [LGMbutton]() { LGMbutton->BackgroundColor = lowGraphicsMode ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 }; LGMbutton->Text = lowGraphicsMode ? " On " : " Off "; });
+    SafeChangedSignal<int>::New(GetCurrentContext()->debugMenu, GetCurrentContext()->currentFPSindex, [FPSquantity]() { SIMPLEUI_CORE::SetTargetFPS(getCurrentMaxFPS()); std::ostringstream s; s << " " << typeFPS[GetCurrentContext()->currentFPSindex] << " "; FPSquantity->Text = GetCurrentContext()->currentFPSindex == 2 ? "FULL" : ((GetCurrentContext()->currentFPSindex == 3) ? "V-SYNC" : s.str()); });
+    SafeChangedSignal<bool>::New(GetCurrentContext()->debugMenu, GetCurrentContext()->animations, [AnimButton]() { AnimButton->BackgroundColor = GetCurrentContext()->animations ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 }; AnimButton->Text = GetCurrentContext()->animations ? " On " : " Off ";});
+    SafeChangedSignal<bool>::New(GetCurrentContext()->debugMenu, GetCurrentContext()->lowGraphicsMode, [LGMbutton]() { LGMbutton->BackgroundColor = GetCurrentContext()->lowGraphicsMode ? SIMPLEUI_CORE::Color{ 204, 255, 204, 255 } : SIMPLEUI_CORE::Color{ 255, 204, 204, 255 }; LGMbutton->Text = GetCurrentContext()->lowGraphicsMode ? " On " : " Off "; });
 
-    SafeChangedSignal<Instance*>::New(debugMenu, currentInstance, [way, treeScroll]() {
+    SafeChangedSignal<Instance*>::New(GetCurrentContext()->debugMenu, GetCurrentContext()->currentInstance, [way, treeScroll]() {
         way->DeleteAllChildren();
         treeScroll->DeleteAllChildren();
 
-        if (currentInstance) {
-            Instance* obj = currentInstance;
-            static std::vector<Instance*> objects;
-            objects.clear();
+        if (GetCurrentContext()->currentInstance) {
+            Instance* obj = GetCurrentContext()->currentInstance;
+            GetCurrentContext()->objects.clear();
             while (obj != nullptr) {
-                objects.push_back(obj);
+                GetCurrentContext()->objects.push_back(obj);
 
                 obj = obj->Parent;
             }
 
-            for (int i = objects.size() - 1; i >= 0; i--) {
+            for (int i = GetCurrentContext()->objects.size() - 1; i >= 0; i--) {
                 TextLabel* element = TextLabel::New(way);
-                element->Name = objects[i]->Name;
+                element->Name = GetCurrentContext()->objects[i]->Name;
                 element->BackgroundTransparency = 1;
-                element->TextColor = typeColor[currentColor];
-                element->Position = SIMPLEUI_CORE::Vector2{ (objects.size() - i - 1) * 0.25f, 0 };
+                element->TextColor = typeColor[GetCurrentContext()->currentColor];
+                element->Position = SIMPLEUI_CORE::Vector2{ (GetCurrentContext()->objects.size() - i - 1) * 0.25f, 0 };
                 element->Size = SIMPLEUI_CORE::Vector2{ 0.2, 0.9 };
-                element->Text = objects[i]->Name;
+                element->Text = GetCurrentContext()->objects[i]->Name;
                 element->Active = true;
 
                 if (i != 0) {
                     TextLabel* element2 = TextLabel::New(way);
                     element2->Name = ">";
                     element2->BackgroundTransparency = 1;
-                    element2->TextColor = typeColor[currentColor];
-                    element2->Position = SIMPLEUI_CORE::Vector2{ (objects.size() - i - 1) * 0.25f + 0.2f , 0 };
+                    element2->TextColor = typeColor[GetCurrentContext()->currentColor];
+                    element2->Position = SIMPLEUI_CORE::Vector2{ (GetCurrentContext()->objects.size() - i - 1) * 0.25f + 0.2f , 0 };
                     element2->Size = SIMPLEUI_CORE::Vector2{ 0.05, 0.9 };
                     element2->Text = ">";
                 }
 
-                element->AddEvent(MOUSE_CLICK, [i](Instance* t) { currentInstance = objects[i]; }, MOUSE_LEFT);
+                element->AddEvent(MOUSE_CLICK, [i](Instance* t) { GetCurrentContext()->currentInstance = GetCurrentContext()->objects[i]; }, MOUSE_LEFT);
             }
 
-            way->CanvasSize.x = objects.size() * 0.25 - 0.05;
+            way->CanvasSize.x = GetCurrentContext()->objects.size() * 0.25 - 0.05;
             way->CanvasPosition.x = way->CanvasSize.x;
 
-            static std::vector<Instance*> objects2;
-            objects2.clear();
+            GetCurrentContext()->objects2.clear();
 
             bool dec = false;
 
-            for (int i = 0; i < currentInstance->Children.size(); i++) {
-                if (currentInstance->Children[i]->Name == "debugMenu") { dec = true; continue; }
-                objects2.push_back(currentInstance->Children[i]);
+            for (int i = 0; i < GetCurrentContext()->currentInstance->Children.size(); i++) {
+                if (GetCurrentContext()->currentInstance->Children[i]->Name == "debugMenu") { dec = true; continue; }
+                GetCurrentContext()->objects2.push_back(GetCurrentContext()->currentInstance->Children[i]);
                 TextLabel* element = TextLabel::New(treeScroll);
-                element->Name = currentInstance->Children[i]->Name;
+                element->Name = GetCurrentContext()->currentInstance->Children[i]->Name;
                 element->BackgroundTransparency = 1;
-                element->TextColor = typeColor[currentColor];
+                element->TextColor = typeColor[GetCurrentContext()->currentColor];
                 element->Position = { 0, (i - dec) * 0.05f };
                 element->Size = { 1, 0.05 };
-                std::ostringstream pupupupu; pupupupu << " > " << currentInstance->Children[i]->Name;
+                std::ostringstream pupupupu; pupupupu << " > " << GetCurrentContext()->currentInstance->Children[i]->Name;
                 element->Text = pupupupu.str();
                 element->Active = true;
                 element->TextAnchor = TextAnchorEnum::W;
-                element->AddEvent(MOUSE_CLICK, [i, dec](Instance* t) { currentInstance = objects2[i - dec]; }, MOUSE_LEFT);
+                element->AddEvent(MOUSE_CLICK, [i, dec](Instance* t) { GetCurrentContext()->currentInstance = GetCurrentContext()->objects2[i - dec]; }, MOUSE_LEFT);
             }
 
-            treeScroll->CanvasSize.y = (currentInstance->Children.size() - dec) * 0.05;
+            treeScroll->CanvasSize.y = (GetCurrentContext()->currentInstance->Children.size() - dec) * 0.05;
             treeScroll->CanvasPosition.y = 0;
         }
     });
-    currentInstance = GetRoot();
+    GetCurrentContext()->currentInstance = GetRoot();
 }
 
 void SIMPLEUI_DEBUG::ToggleDebug() {
-    if (!debugMenu) {
+    if (!GetCurrentContext()->debugMenu) {
         initDebug();
     }
 
-    debugMenu->Visible = !debugMenu->Visible;
+    GetCurrentContext()->debugMenu->Visible = !GetCurrentContext()->debugMenu->Visible;
 }
 
 
@@ -6449,26 +6522,85 @@ void SIMPLEUI_DEBUG::ToggleDebug() {
 //!              SIMPLEUI INIT PART                          //
 //!////////////////////////////////////////////////////////////
 
+#ifdef SIMPLEUI_TEST
+
+#define SUI_CHECK(expr) \
+    do { if (!(expr)) { std::cerr << RED_ANSI << "check failed: " #expr " at " << __FILE__ << ":" << __LINE__ << DEFAULT_ANSI << std::endl; std::abort(); } } while (0)
+
+#endif
+
+void SUI_TestSystems() {
+    #ifndef SIMPLEUI_TEST
+        return;
+    #else
+        std::cout << GREEN_ANSI << "All tests were completed successfully" << DEFAULT_ANSI << std::endl;
+    #endif
+}
+
+void SetSimpleUIContext(int contextID) {
+    std::lock_guard<std::mutex> lk(_contextManagementMutex);
+
+    auto it = _simpleUIContexts.find(contextID);
+    if (it != _simpleUIContexts.end()) {
+        _currentSimpleUIContextPointer = it->second;
+        SIMPLEUI_CORE::SetCoreContext(it->second->CoreContextID);
+        return;
+    }
+
+    std::cout << YELLOW_ANSI << "No context with id " << contextID << std::endl;
+}
+
+SIMPLEUI_CONTEXT* GetCurrentContext() {
+    if (!_currentSimpleUIContextPointer) {
+        std::cout << YELLOW_ANSI << "Current context was nullptr" << std::endl;
+    }
+
+    return _currentSimpleUIContextPointer;
+}
+
+int CreateSimpleUIContext() {
+    std::lock_guard<std::mutex> lk(_contextManagementMutex);
+
+    int id = _currentIncrementalSimpleUIContextID.load(std::memory_order_acquire);
+    _currentIncrementalSimpleUIContextID.store(_currentIncrementalSimpleUIContextID + 1, std::memory_order_release);
+    SIMPLEUI_CONTEXT* ctx = new SIMPLEUI_CONTEXT;
+    _simpleUIContexts.insert({id, ctx});
+    return id;
+}
+
+void DeleteSimpleUIContext(int contextID) {
+    std::lock_guard<std::mutex> lk(_contextManagementMutex);
+
+    auto it = _simpleUIContexts.find(contextID);
+    if (it != _simpleUIContexts.end()) {
+        SIMPLEUI_CONTEXT * c = it->second;
+        delete it->second;
+        if (c == _currentSimpleUIContextPointer) _currentSimpleUIContextPointer = nullptr;
+        _simpleUIContexts.erase(it);
+    }
+}
 
 void SetWindowIcon(const std::string& name) {
 	if (SIMPLEUI_CORE::IsWindowReady()) {
-		auto it1 = SIMPLEUI_CONTEXT::loadedImages.find(name);
-		if (it1 != SIMPLEUI_CONTEXT::loadedImages.end()) {
+		auto it1 = GetCurrentContext()->loadedImages.find(name);
+		if (it1 != GetCurrentContext()->loadedImages.end()) {
 			SIMPLEUI_CORE::SetWindowIcon(it1->second.first);
 		}
 	}
 }
 
 bool SUI_InitNewWindow(Instance* StartInstance, WindowData windowData, const char* name, const char* iconName, unsigned int flags) {
-	if (!StartInstance) {
+    SUI_TestSystems();
+    
+    if (!StartInstance) {
 		std::cout << RED_ANSI << "start() requires root object and creating scene from root (use GetRoot())" << DEFAULT_ANSI << std::endl;
 		return false;
 	}
 
 	SIMPLEUI_CORE::SetConfigFlags(flags);
 
-	SIMPLEUI_CONTEXT::winWidth = windowData.width;
-	SIMPLEUI_CONTEXT::winHeight = windowData.height;
+	GetCurrentContext()->winWidth = windowData.width;
+	GetCurrentContext()->winHeight = windowData.height;
 
 	SIMPLEUI_CORE::InitWindow(windowData.width, windowData.height, name);
 
@@ -6477,8 +6609,8 @@ bool SUI_InitNewWindow(Instance* StartInstance, WindowData windowData, const cha
 		return false;
 	}
 
-	if (SIMPLEUI_CONTEXT::windowMinimalSize.x != 0 and SIMPLEUI_CONTEXT::windowMinimalSize.y != 0) {
-		SIMPLEUI_CORE::SetWindowMinSize(SIMPLEUI_CONTEXT::windowMinimalSize.x, SIMPLEUI_CONTEXT::windowMinimalSize.y);
+	if (GetCurrentContext()->windowMinimalSize.x != 0 and GetCurrentContext()->windowMinimalSize.y != 0) {
+		SIMPLEUI_CORE::SetWindowMinSize(GetCurrentContext()->windowMinimalSize.x, GetCurrentContext()->windowMinimalSize.y);
 	}
 
 	int targetFPS = windowData.FramerateCap;
@@ -6502,97 +6634,93 @@ bool SUI_InitNewWindow(Instance* StartInstance, WindowData windowData, const cha
 }
 
 void SUI_LoadPendings() {
-	CreateFont(SIMPLEUI_CONTEXT::BASIC_FONT_NAME, "Fonts/InterRegular.ttf", 60); // Basic Font 1
-	CreateFont(SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME, "Fonts/RobotoMono.ttf", 35); // Basic Font 2
+	CreateFont(GetCurrentContext()->BASIC_FONT_NAME, "Fonts/InterRegular.ttf", 60); // Basic Font 1
+	CreateFont(GetCurrentContext()->DEBUG_MENU_FONT_NAME, "Fonts/RobotoMono.ttf", 35); // Basic Font 2
 
-	if (FT_TextManagement::FontsIndexes.find(SIMPLEUI_CONTEXT::BASIC_FONT_NAME) == FT_TextManagement::FontsIndexes.end()) {
+	if (GetCurrentContext()->FontsIndexes.find(GetCurrentContext()->BASIC_FONT_NAME) == GetCurrentContext()->FontsIndexes.end()) {
 		SIMPLEUI_THROW("default font not found, expected Fonts/InterRegular.ttf beside the executable");
 	}
 
-	if (FT_TextManagement::FontsIndexes.find(SIMPLEUI_CONTEXT::DEBUG_MENU_FONT_NAME) == FT_TextManagement::FontsIndexes.end()) {
+	if (GetCurrentContext()->FontsIndexes.find(GetCurrentContext()->DEBUG_MENU_FONT_NAME) == GetCurrentContext()->FontsIndexes.end()) {
 		SIMPLEUI_THROW("default font not found, expected Fonts/RobotoMono.ttf beside the executable");
 	}
 
-	SIMPLEUI_CONTEXT::rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
+	GetCurrentContext()->rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
 
-	for (auto& tup : SIMPLEUI_CONTEXT::queuedFonts) {
+	for (auto& tup : GetCurrentContext()->queuedFonts) {
 		CreateFont(std::get<0>(tup), std::get<1>(tup), std::get<2>(tup));
 	}
-	SIMPLEUI_CONTEXT::queuedFonts.clear();
+	GetCurrentContext()->queuedFonts.clear();
 	
-	for (auto& tup : SIMPLEUI_CONTEXT::queuedFontsV) {
+	for (auto& tup : GetCurrentContext()->queuedFontsV) {
 		CreateFont(std::get<0>(tup), std::get<1>(tup), std::get<2>(tup));
 	}
-	SIMPLEUI_CONTEXT::queuedFontsV.clear();
+	GetCurrentContext()->queuedFontsV.clear();
 
-	for (auto& pair : SIMPLEUI_CONTEXT::pendingImages) {
+	for (auto& pair : GetCurrentContext()->pendingImages) {
 		AtlasTexture tex = LoadTextureOnAtlas(pair.second, true);
-		SIMPLEUI_CONTEXT::loadedImages.insert({ pair.first, {pair.second, tex} });
+		GetCurrentContext()->loadedImages.insert({ pair.first, {pair.second, tex} });
 	}
-	SIMPLEUI_CONTEXT::pendingImages.clear();
+	GetCurrentContext()->pendingImages.clear();
 }
 
 void SUI_RenderFrame(Instance* StartInstance) {
-	if (SIMPLEUI_CONTEXT::changeWindowSizeB) {
-		SIMPLEUI_CORE::SetWindowSize(SIMPLEUI_CONTEXT::changeWindowSize.x, SIMPLEUI_CONTEXT::changeWindowSize.y);
-		SIMPLEUI_CONTEXT::changeWindowSizeB = false;
+	if (GetCurrentContext()->changeWindowSizeB) {
+		SIMPLEUI_CORE::SetWindowSize(GetCurrentContext()->changeWindowSize.x, GetCurrentContext()->changeWindowSize.y);
+		GetCurrentContext()->changeWindowSizeB = false;
 	}
 
-	static SIMPLEUI_CORE::Vector2 previousMousePosition = {};
-	SIMPLEUI_CONTEXT::mousePosition = SIMPLEUI_CORE::GetMousePosition();
-	SIMPLEUI_CONTEXT::mouseOnWindow = SIMPLEUI_CORE::IsCursorOnWindow();
-
-	static SIMPLEUI_CORE::Vector2 previousWinSize = { -1, -1 };
-	SIMPLEUI_CONTEXT::winWidth = SIMPLEUI_CORE::GetWindowWidth(); SIMPLEUI_CONTEXT::winHeight = SIMPLEUI_CORE::GetWindowHeight();
+	GetCurrentContext()->mouseOnWindow = SIMPLEUI_CORE::IsCursorOnWindow();
 
 	if (SIMPLEUI_CORE::IsWindowReady()) {
-		if (previousWinSize.x != SIMPLEUI_CONTEXT::winWidth or previousWinSize.y != SIMPLEUI_CONTEXT::winHeight) {
-			SIMPLEUI_CONTEXT::windowSizeChanged = true;
-			previousWinSize = { (float)SIMPLEUI_CONTEXT::winWidth, (float)SIMPLEUI_CONTEXT::winHeight };
+		if (GetCurrentContext()->previousWinSize.x != GetCurrentContext()->winWidth or GetCurrentContext()->previousWinSize.y != GetCurrentContext()->winHeight) {
+			GetCurrentContext()->windowSizeChanged = true;
+			GetCurrentContext()->previousWinSize = { (float)GetCurrentContext()->winWidth, (float)GetCurrentContext()->winHeight };
 		}
 	}
+    GetCurrentContext()->winWidth = SIMPLEUI_CORE::GetWindowWidth(); GetCurrentContext()->winHeight = SIMPLEUI_CORE::GetWindowHeight();
 
-	SIMPLEUI_CONTEXT::UpdateSignals();
-	SIMPLEUI_CONTEXT::DeltaTime = SIMPLEUI_CORE::GetFrameTime();
-	Animate::UpdateAnimations(SIMPLEUI_CONTEXT::DeltaTime);
-	Tasks::UpdateTasks(SIMPLEUI_CONTEXT::DeltaTime);
+	GetCurrentContext()->UpdateSignals();
+	GetCurrentContext()->DeltaTime = SIMPLEUI_CORE::GetFrameTime();
+	Animate::UpdateAnimations(GetCurrentContext()->DeltaTime);
+	Tasks::UpdateTasks(GetCurrentContext()->DeltaTime);
 
-	static double acc = 0;
-	static int frames = 0;
-	acc += SIMPLEUI_CONTEXT::DeltaTime;
-	frames++;
-	if (acc >= 0.1) {
-		SIMPLEUI_CONTEXT::accurateFPS = (long)(frames / acc + 0.5);
-		acc = 0;
-		frames = 0;
+	GetCurrentContext()->acc += GetCurrentContext()->DeltaTime;
+	GetCurrentContext()->frames++;
+	if (GetCurrentContext()->acc >= 0.1) {
+		GetCurrentContext()->accurateFPS = (long)(GetCurrentContext()->frames / GetCurrentContext()->acc + 0.5);
+		GetCurrentContext()->acc = 0;
+		GetCurrentContext()->frames = 0;
 	}
 
-	if ((previousMousePosition.x != SIMPLEUI_CONTEXT::mousePosition.x or previousMousePosition.y != SIMPLEUI_CONTEXT::mousePosition.y or SIMPLEUI_CONTEXT::sceneDirty)) {
-		previousMousePosition = SIMPLEUI_CONTEXT::mousePosition;
+	if ((GetCurrentContext()->previousMousePosition.x != GetCurrentContext()->mousePosition.x or GetCurrentContext()->previousMousePosition.y != GetCurrentContext()->mousePosition.y or GetCurrentContext()->sceneDirty)) {
+		GetCurrentContext()->previousMousePosition = GetCurrentContext()->mousePosition;
 		UpdateHigher(StartInstance);
 	}
 
-	if (IsKeyPressed(KEY_F1) and SIMPLEUI_CONTEXT::ALLOW_FPS) { SIMPLEUI_DEBUG::ToggleFPS(); }
-	if (IsKeyPressed(KEY_F2) and SIMPLEUI_CONTEXT::ALLOW_DEBUG) { SIMPLEUI_DEBUG::ToggleDebug(); }
-	if (IsKeyPressed(KEY_F3) and SIMPLEUI_CONTEXT::ALLOW_FPS) { std::cout << BLUE_ANSI << SIMPLEUI_CONTEXT::accurateFPS << DEFAULT_ANSI << std::endl; }
-	if (IsKeyPressed(KEY_F4) and SIMPLEUI_CONTEXT::ALLOW_FPS) { SIMPLEUI_DEBUG::ToggleFrameTimeGraph(); }
+	GetCurrentContext()->mousePosition = SIMPLEUI_CORE::GetMousePosition();
 
-	SIMPLEUI_CONTEXT::framesSinceStart += 1;
+	if (IsKeyPressed(KEY_F1) and GetCurrentContext()->ALLOW_FPS) { SIMPLEUI_DEBUG::ToggleFPS(); }
+	if (IsKeyPressed(KEY_F2) and GetCurrentContext()->ALLOW_DEBUG) { SIMPLEUI_DEBUG::ToggleDebug(); }
+	if (IsKeyPressed(KEY_F3) and GetCurrentContext()->ALLOW_FPS) { std::cout << BLUE_ANSI << GetCurrentContext()->accurateFPS << DEFAULT_ANSI << std::endl; }
+	if (IsKeyPressed(KEY_F4) and GetCurrentContext()->ALLOW_FPS) { SIMPLEUI_DEBUG::ToggleFrameTimeGraph(); }
+
+	GetCurrentContext()->framesSinceStart += 1;
 
 	DrawFrame(StartInstance);
 
-	SIMPLEUI_CONTEXT::clips.clear();
+	GetCurrentContext()->clips.clear();
 
-	if (SIMPLEUI_DEBUG::fpsVisible) {
+	if (GetCurrentContext()->fpsVisible) {
 		SIMPLEUI_DEBUG::updateGraph();
 	}
 
-	for (TextLabel* t : SIMPLEUI_CONTEXT::textLabelsToUpdateTexture) {
+	for (TextLabel* t : GetCurrentContext()->textLabelsToUpdateTexture) {
 		t->updateTexture();
 	}
-	SIMPLEUI_CONTEXT::textLabelsToUpdateTexture.clear();
+	GetCurrentContext()->textLabelsToUpdateTexture.clear();
 
-	for (auto& [ptr, id, t, f, m] : SIMPLEUI_CONTEXT::EventToAdd) {
+	for (auto& [ptr, id, t, f, m] : GetCurrentContext()->EventToAdd) {
 		ptr->events.push_back({ id, t, f, m });
 
 		if (t == EventType::TICK) {
@@ -6603,9 +6731,9 @@ void SUI_RenderFrame(Instance* StartInstance) {
 			}
 		}
 	}
-	SIMPLEUI_CONTEXT::EventToAdd.clear();
+	GetCurrentContext()->EventToAdd.clear();
 
-	for (auto& [ptr, id] : SIMPLEUI_CONTEXT::EventToRemove) {
+	for (auto& [ptr, id] : GetCurrentContext()->EventToRemove) {
 		if (id >= 0 and id <= ptr->currentEventID) {
 			int z = 0;
 			for (auto& [i, t, __, ___] : ptr->events) {
@@ -6627,20 +6755,20 @@ void SUI_RenderFrame(Instance* StartInstance) {
 			}
 		}
 	}
-	SIMPLEUI_CONTEXT::EventToRemove.clear();
+	GetCurrentContext()->EventToRemove.clear();
 
-	for (IChangedSignal* s : SIMPLEUI_CONTEXT::SignalsToDelete) {
+	for (IChangedSignal* s : GetCurrentContext()->SignalsToDelete) {
 		SafeChangedSignal<int>* sig = dynamic_cast<SafeChangedSignal<int>*>(s);
 
 		if (sig) {
-			auto it = SIMPLEUI_CONTEXT::SafeActiveSignals.find(sig->LinkedTo);
-			if (it != SIMPLEUI_CONTEXT::SafeActiveSignals.end()) {
+			auto it = GetCurrentContext()->SafeActiveSignals.find(sig->LinkedTo);
+			if (it != GetCurrentContext()->SafeActiveSignals.end()) {
 				for (int i = 0; i < it->second.size(); i++) {
 					if (it->second[i] == s) {
 						it->second.erase(it->second.begin()+i);
 						
 						if (it->second.empty()) {
-							SIMPLEUI_CONTEXT::SafeActiveSignals.erase(it);
+							GetCurrentContext()->SafeActiveSignals.erase(it);
 						}
 						
 						break;
@@ -6649,15 +6777,25 @@ void SUI_RenderFrame(Instance* StartInstance) {
 			}
 		}
 
-		auto z = find(SIMPLEUI_CONTEXT::ActiveSignals.begin(), SIMPLEUI_CONTEXT::ActiveSignals.end(), s);
-		if (z != SIMPLEUI_CONTEXT::ActiveSignals.end()) SIMPLEUI_CONTEXT::ActiveSignals.erase(z);
+		auto z = find(GetCurrentContext()->ActiveSignals.begin(), GetCurrentContext()->ActiveSignals.end(), s);
+		if (z != GetCurrentContext()->ActiveSignals.end()) GetCurrentContext()->ActiveSignals.erase(z);
 		delete s;
 	}
-	SIMPLEUI_CONTEXT::SignalsToDelete.clear();
+	GetCurrentContext()->SignalsToDelete.clear();
 
-	SIMPLEUI_CONTEXT::CollectDeadObjects();
+    for (auto it = GetCurrentContext()->AtlasesToDelete.begin(); it != GetCurrentContext()->AtlasesToDelete.end();) {
+        Atlas* a = *it;
+        
+        a->secondsBeforeDeleting -= GetCurrentContext()->DeltaTime;
+        if (a->secondsBeforeDeleting <= 0) {
+            it = GetCurrentContext()->AtlasesToDelete.erase(it);
+            delete a;
+        } else it++;
+    }
 
-	SIMPLEUI_CONTEXT::windowSizeChanged = false;
+	GetCurrentContext()->CollectDeadObjects();
+
+	GetCurrentContext()->windowSizeChanged = false;
 }
 
 void SUI_CleanUp() {
@@ -6665,52 +6803,54 @@ void SUI_CleanUp() {
 		GetRoot()->DeleteAllChildren();
 	}
 
-	SIMPLEUI_CONTEXT::CollectDeadObjects();
+	GetCurrentContext()->CollectDeadObjects();
 
-	for (auto& pair : SIMPLEUI_CONTEXT::loadedImages) {
+	for (auto& pair : GetCurrentContext()->loadedImages) {
 		SIMPLEUI_CORE::UnloadImage(pair.second.first);
 		UnloadTextureFromAtlas(pair.second.second);
 	}
-	SIMPLEUI_CONTEXT::loadedImages.clear();
+	GetCurrentContext()->loadedImages.clear();
 
-	while (!SIMPLEUI_CONTEXT::AtlasArray.empty()) {
-		delete SIMPLEUI_CONTEXT::AtlasArray[0];
-	}
-	if (SIMPLEUI_CONTEXT::atlasScratch.id) {
-		SIMPLEUI_CORE::UnloadRenderTexture(SIMPLEUI_CONTEXT::atlasScratch);
-	}
+    for (auto& [id, grad] : GetCurrentContext()->gradients) {
+        delete grad;
+    }
+    GetCurrentContext()->gradients.clear();
 
-	for (auto& [id, grad] : SIMPLEUI_CONTEXT::gradients) {
-		delete grad;
-	}
-	SIMPLEUI_CONTEXT::gradients.clear();
+    while (!GetCurrentContext()->AtlasArray.empty()) {
+        delete GetCurrentContext()->AtlasArray[0];
+    }
+    GetCurrentContext()->AtlasesToDelete.clear();
+    GetCurrentContext()->GlyphAtlas = nullptr;
+    if (GetCurrentContext()->atlasScratch.id) {
+        SIMPLEUI_CORE::UnloadRenderTexture(GetCurrentContext()->atlasScratch);
+    }
 
-	FT_TextManagement::Fonts.clear();
-	FT_TextManagement::GlyphAtlas = nullptr;
+	GetCurrentContext()->Fonts.clear();
+	GetCurrentContext()->GlyphAtlas = nullptr;
 
-	if (glIsProgram(SIMPLEUI_CONTEXT::rectangleRoundnessShader)) UnloadShader(SIMPLEUI_CONTEXT::rectangleRoundnessShader);
+	if (glIsProgram(GetCurrentContext()->rectangleRoundnessShader)) UnloadShader(GetCurrentContext()->rectangleRoundnessShader);
 
-	SIMPLEUI_CONTEXT::deletedObjectsByID.clear();
-	SIMPLEUI_CONTEXT::deletedObjectsByID.push_back(0);
-	SIMPLEUI_CONTEXT::atlasTextureId = 1;
-	SIMPLEUI_CONTEXT::currentUniqueObjectID = 1;
-	SIMPLEUI_CONTEXT::framesSinceStart = 0;
-	SIMPLEUI_CONTEXT::updateStaticShader = true;
+	GetCurrentContext()->deletedObjectsByID.clear();
+	GetCurrentContext()->deletedObjectsByID.push_back(0);
+	GetCurrentContext()->atlasTextureId = 1;
+	GetCurrentContext()->currentUniqueObjectID = 1;
+	GetCurrentContext()->framesSinceStart = 0;
+	GetCurrentContext()->updateStaticShader = true;
 
-	SIMPLEUI_DEBUG::fpsVisible = false;
-	SIMPLEUI_DEBUG::labelFPS = nullptr;
-	SIMPLEUI_DEBUG::background = nullptr;
+	GetCurrentContext()->fpsVisible = false;
+	GetCurrentContext()->labelFPS = nullptr;
+	GetCurrentContext()->background = nullptr;
 	#ifndef EXCLUDE_SIMPLEUI_EXTENSION
-		SIMPLEUI_DEBUG::msGRAPH = nullptr;
-		SIMPLEUI_DEBUG::msSEQ = -1;
+		GetCurrentContext()->msGRAPH = nullptr;
+		GetCurrentContext()->msSEQ = -1;
 	#endif
 
-	SIMPLEUI_DEBUG::msBuffer.clear();
-	SIMPLEUI_DEBUG::textQueue.clear();
-	SIMPLEUI_DEBUG::console = nullptr;
-	SIMPLEUI_DEBUG::debugMenu = nullptr;
-	SIMPLEUI_DEBUG::treeFrame = nullptr;
-	SIMPLEUI_DEBUG::currentInstance = nullptr;
+	GetCurrentContext()->msBuffer.clear();
+	GetCurrentContext()->textQueue.clear();
+	GetCurrentContext()->console = nullptr;
+	GetCurrentContext()->debugMenu = nullptr;
+	GetCurrentContext()->treeFrame = nullptr;
+	GetCurrentContext()->currentInstance = nullptr;
 
 	#ifdef GLES30
 		if (RectGPU::clipTex) {
@@ -6718,6 +6858,8 @@ void SUI_CleanUp() {
    			RectGPU::clipTex = 0;
 		}
 	#endif
+
+    RectGPU::Release();
 }
 
 void StartNewWindow(Instance* StartInstance, WindowData windowData, const char* name, const char* iconName, unsigned int flags) {
@@ -6731,7 +6873,7 @@ void StartNewWindow(Instance* StartInstance, WindowData windowData, const char* 
 
 	SUI_LoadPendings();
 
-	while (SIMPLEUI_CONTEXT::programRunning and !SIMPLEUI_CORE::WindowShouldClose()) {
+	while (GetCurrentContext()->programRunning and !SIMPLEUI_CORE::WindowShouldClose()) {
 		SUI_RenderFrame(StartInstance);
 	}
 
@@ -6741,6 +6883,8 @@ void StartNewWindow(Instance* StartInstance, WindowData windowData, const char* 
 }
 
 void StartInCurrentWindow(Instance* StartInstance) {
+    SUI_TestSystems();
+
 	SetConsoleUTF8();
 
 	if (!SIMPLEUI_CORE::IsWindowReady()) {
@@ -6750,7 +6894,7 @@ void StartInCurrentWindow(Instance* StartInstance) {
 
 	SUI_LoadPendings();
 
-	while (SIMPLEUI_CONTEXT::programRunning and !SIMPLEUI_CORE::WindowShouldClose()) {
+	while (GetCurrentContext()->programRunning and !SIMPLEUI_CORE::WindowShouldClose()) {
 		SUI_RenderFrame(StartInstance);
 	}
 
@@ -6758,7 +6902,9 @@ void StartInCurrentWindow(Instance* StartInstance) {
 }
 
 bool SUI_InitEmbedded(SDL_Window* hostWindow, int width, int height, GLADloadfunc glLoader) {
-	SIMPLEUI_CORE::Context& ctx = SIMPLEUI_CORE::g;
+    SUI_TestSystems();
+    
+    SIMPLEUI_CORE::Context& ctx = *SIMPLEUI_CORE::GetCurrentCoreContext();
 
 	if (ctx.windowReady) {
 		return true;
@@ -6807,7 +6953,7 @@ bool SUI_InitEmbedded(SDL_Window* hostWindow, int width, int height, GLADloadfun
 }
 
 void SUI_ShutdownEmbedded() {
-	SIMPLEUI_CORE::Context& ctx = SIMPLEUI_CORE::g;
+	SIMPLEUI_CORE::Context& ctx = *SIMPLEUI_CORE::GetCurrentCoreContext();
 
 	SUI_CleanUp();
 	SIMPLEUI_CORE::DestroyGLResources();

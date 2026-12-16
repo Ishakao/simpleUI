@@ -9,23 +9,22 @@
 // simpleUI interfaces are based on a hierarchical structure of objects for convinient objects management		//	
 //																												//
 // Change Logs:																								    //
-// All files splitted to .h + .cpp																				//
-// Shaders was moved to SUIshader.*																				//
-// Keyframes in Gradients automatically sorting now																//
-// Main header cleanup																							//
-// Textures with <= 0 size load on atlas bug fixed																//
-// ActiveSafeAnimationsLinks and SafeActiveSignals erase fix													//
-// New namespace in Animate - Gradients (provides possibility to animate gradients								//
-// Splitted atlases for mipmapped and pure textures																//
-//																												//
+// Added deletion cooldown for atlases (don't deletes instantly, waits for 3 seconds before deleting)   		//
+// Atlas free space reusing (when some texture unloads from atlas the free space from texture will be reused)   //
+// Contexts support:																							//
+// 	 - CreateSimpleUIContext() -> int																			//
+// 	 - GetCurrentContext() -> SIMPLEUI_CONTEXT*																	//
+// 	 - SetSimpleUIContext(int) - set current context (like after creating a new context)						//
+// 	 - DeleteSimpleUIContext(int) - last context management function											//
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
 /*
 
-Use these two cmake options to manage project behaviour:
+Use these cmake options to manage project behaviour:
 -DGLES30=ON/OFF - swap between new 4.6 OpenGL and GL ES 3.0 for mobiles or Mac OS
 -DEXCLUDE_SIMPLEUI_EXTENSION=ON/OFF - exclude extension with additional classes [check SUIextension.* files]
+-DSIMPLEUI_TEST=ON/OFF - test mode for simpleui (runs tests on SUI work start)
 
 */
 
@@ -72,7 +71,9 @@ using enum SIMPLEUI_CORE::KeyboardKey;
 #include <sstream>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 #include <set>
+#include <map>
 #include <tuple>
 #include <algorithm>
 #include <cstdint>
@@ -231,8 +232,8 @@ enum InstanceType : int {
 	GRAPHBUILDER = 100,
 	TOGGLESWITCHER,
 	CHECKBOX,
-	DROPBOX,
-	PROGRESSBAR
+	//DROPBOX,
+	//PROGRESSBAR
 };
 
 // TextBox type enum, describes how text will be displayed and managed
@@ -290,7 +291,6 @@ struct Padding {
 #define MOUSE_LEFT SIMPLEUI_CORE::MOUSE_BUTTON_LEFT
 #define MOUSE_RIGHT SIMPLEUI_CORE::MOUSE_BUTTON_RIGHT
 #define MOUSE_MIDDLE SIMPLEUI_CORE::MOUSE_BUTTON_MIDDLE
-
 using MouseButtonType = SIMPLEUI_CORE::MouseButton;
 
 struct RoundRectData {
@@ -388,92 +388,92 @@ public:
 	void Disconnect();
 };
 
-namespace SIMPLEUI_CONTEXT {
-	inline float DeltaTime = 0;
-	inline bool ALLOW_DEBUG = false;
-	inline bool ALLOW_FPS = false;
-	inline TextBox* FocusedTextBox = nullptr;
-	inline Object2D* HigherObject = nullptr;
-	inline Object2D* PreviousHigherObject = nullptr;
-	inline std::vector<IChangedSignal*> ActiveSignals;
-	inline std::unordered_map<Instance*, std::vector<IChangedSignal*>> SafeActiveSignals;
-	inline std::vector<Instance*> WillDelete; // Objects which will be deleted after drawing current frame
-
-	inline int winWidth = 0;
-	inline int winHeight = 0;
-	inline int defaultSpacing = 0;
-	inline SIMPLEUI_CORE::Vector2 changeWindowSize = { 0,0 };
-	inline bool changeWindowSizeB = false;
-	inline bool windowSizeChanged = false;
-	inline long accurateFPS = 0;
-	inline bool programRunning = true;
-	inline SIMPLEUI_CORE::Vector2 mousePosition;
-	inline bool mouseOnWindow;
-	inline constexpr const char* BASIC_FONT_NAME = "InterRegular";
-	inline constexpr const char* DEBUG_MENU_FONT_NAME = "RobotoMono";
-	inline std::unordered_map<int, SIMPLEUI_CORE::Shader> shaders;
-	inline bool updateStaticShader = true;
-	inline int shadersCur = 0;
-	inline long long currentUniqueObjectID = 0;
-	inline bool sceneDirty = false; // true in frame where any object hierarchy, size or position changed
-	inline bool changedParentThisFrame = false;
-	
-	inline SIMPLEUI_CORE::Vector2 windowMinimalSize = { 0,0 };
-
-	inline int rectangleRoundnessShader = -1;
-	inline int currentCustomShader = -1;
-
-	inline std::mutex imagesLoadingMtx;
-	inline std::unordered_map<std::string, std::pair<SIMPLEUI_CORE::Image, AtlasTexture>> loadedImages;
-	inline std::unordered_map<std::string, SIMPLEUI_CORE::Image> pendingImages;
-
-	inline size_t framesSinceStart = 0;
-	inline std::vector<uint8_t> deletedObjectsByID;
-	inline std::vector<long long> freeIDs;
-
-	inline std::vector<Atlas*> AtlasArray;
-	inline size_t atlasTextureId = 1;
-	inline SIMPLEUI_CORE::RenderTexture atlasScratch{};
-	inline unsigned int currentBatchTexture = 0;
-
-	inline std::vector<TextLabel*> textLabelsToUpdateTexture;
-
-	inline SIMPLEUI_CORE::Color windowColor = { 255,255,255,255 };
-
-	inline std::vector<std::tuple<std::string, std::string, int>> queuedFonts;
-	inline std::vector<std::tuple<std::string, std::vector<std::string>, int>> queuedFontsV;
-
-	void CollectDeadObjects();
-
-	struct ClipData {
-		float x, y, w, h;
-		float roundness, rotation;
-		SIMPLEUI_CORE::Vector2 origin;
-	};
-
-	struct ClipDesc {
-		float cx, cy, hw, hh;
-		float cosA, sinA, radius, parent;
-	};
-
-	inline constexpr int MAX_CLIP_STACK_SIZE = 16384;
-	inline bool clipping = true;
-	inline std::vector<int> clipStack;
-	inline std::vector<ClipDesc> clips;
-
-	void PushClip(const ClipData& c);
-	void PopClip();
-	void UpdateSignals();
-
-	void SetWindowSize(int newW, int newH);
-	void SetWindowPosition(int newX, int newY);
-	void SetMinimalWindowSize(int newX, int newY);
-	void ChangeWindowColor(SIMPLEUI_CORE::Color c);
-
-	inline int gradientsCurrentID = 0;
-	inline GLuint currentBatchGradientAtlas = 0;
-	inline std::unordered_map<int, GradientData*> gradients;
+namespace Tasks {
+	class Task;
 }
+
+template<typename F>
+struct function_traits : function_traits<decltype(&F::operator())> {};
+
+template<typename R, typename... Args>
+struct function_traits<R(Args...)> {
+	using result_type = R;
+	static constexpr std::size_t arity = sizeof...(Args);
+
+	template<std::size_t N>
+	using arg = std::tuple_element_t<N, std::tuple<Args...>>;
+};
+
+template<typename R, typename... Args>
+struct function_traits<R(*)(Args...)> : function_traits<R(Args...)> {};
+
+template<typename C, typename R, typename... Args>
+struct function_traits<R(C::*)(Args...)> : function_traits<R(Args...)> {};
+
+template<typename C, typename R, typename... Args>
+struct function_traits<R(C::*)(Args...) const> : function_traits<R(Args...)> {};
+
+struct InstanceCallback {
+	std::function<void(Instance*, Instance*)> func;
+
+	InstanceCallback() = default;
+
+	template<typename F, typename = std::enable_if_t<!std::is_same_v<std::decay_t<F>, InstanceCallback>>>
+	InstanceCallback(F&& f) {
+		if constexpr (std::is_invocable_v<F, Instance*, Instance*>) {
+			func = std::forward<F>(f);
+		} else if constexpr (std::is_invocable_v<F, Instance*>) {
+			func = [f = std::forward<F>(f)](Instance* a, Instance*) mutable {
+				f(a);
+			};
+		} else {
+			std::string t = typeid(typename function_traits<std::decay_t<F>>::template arg<0>).name();
+			std::cout << RED_ANSI << "Can't create function (" << t << "), expected types: (Instance*, ?Instance*)" << DEFAULT_ANSI << std::endl;
+		}
+	}
+
+	void operator()(Instance* a, Instance* b=nullptr) const;
+};
+
+namespace Animate {
+	class Animation;
+	class SafeAnimation;
+
+	enum Function {
+		Linear = 0,
+		Quad,
+		Cube,
+		Sine,
+		Circular,
+		Exponential,
+		Bounce
+	};
+
+	enum Ease {
+		In = 0,
+		Out,
+	};
+
+	namespace Gradients {
+		struct GradientAnimationData {
+			int id{};
+			float currentTime{};
+			float endTime{};
+			Function func{};
+			Ease ease{};
+			std::vector<std::pair<float, float>> startT;
+			std::vector<std::pair<float, float>> endT;
+			std::vector<std::pair<float, SIMPLEUI_CORE::Color>> startC;
+			std::vector<std::pair<float, SIMPLEUI_CORE::Color>> endC;
+
+			bool Update();
+		};
+	}
+}
+
+#ifndef EXCLUDE_SIMPLEUI_EXTENSION
+class GraphBuilder;
+#endif
 
 namespace SIMPLEUI_GRAPHICS_WRAPS {
 	void BeginShaderMode(SIMPLEUI_CORE::Shader shader);
@@ -508,6 +508,8 @@ struct AtlasTexture {
 	SIMPLEUI_CORE::Vector2 position = { 0,0 };
 	SIMPLEUI_CORE::Vector2 size = { 0,0 };
 	Atlas* currentAtlas = nullptr;
+
+	SIMPLEUI_CORE::Rectangle rectIfFreeSpace = {-1,-1,-1,-1};
 };
 
 class Atlas {
@@ -515,13 +517,18 @@ class Atlas {
 
 	SIMPLEUI_CORE::RenderTexture tex;
 	std::vector<AtlasTexture> textures;
+
+	std::multimap<std::pair<int, int>, std::pair<int, int>> freeSpace;
+
 	AtlasImpl* impl = nullptr;
 	int padding;
 	bool pleaseGenerateMipmaps = false;
 public:
 	bool loaded = false;
 	const bool Mipmaped = false;
+	float secondsBeforeDeleting = 0;
 
+	SIMPLEUI_CORE::Rectangle checkFreeSpace(int, int);
 	SIMPLEUI_CORE::Texture texture();
 	SIMPLEUI_CORE::RenderTexture renderTexture();
 	SIMPLEUI_CORE::Rectangle source(const AtlasTexture& t) const;
@@ -533,6 +540,10 @@ public:
 	void write(const AtlasTexture& t, const unsigned char* rgba);
 	SIMPLEUI_CORE::Rectangle rawSource(const AtlasTexture& t) const;
 	AtlasTexture add(int width, int height);
+	
+	void queryDelete();
+	void cancelDelete();
+
 	Atlas(int size, bool m, int pad = 4);
 
 	Atlas(const Atlas&) = delete;
@@ -557,7 +568,6 @@ namespace FT_TextManagement {
 		AtlasTexture tex{};
 	};
 
-	inline Atlas* GlyphAtlas = nullptr;
 	AtlasTexture AllocGlyph(int w, int h);
 
 	struct Shaped {
@@ -638,11 +648,7 @@ namespace FT_TextManagement {
 		int BaseSize() const;
 	};
 
-	inline std::vector<FT_Font> Fonts;
-	inline std::unordered_map<std::string, int> FontsIndexes;
-
 	bool CreateFont(const std::string& name, const std::vector<std::string>& paths, int size = 64);
-	void UnloadFonts();
 	const LineLayout& GetLine(FT_Font& font, std::string_view sv);
 	const Layout& GetLayout(FT_Font& font, const char* text);
 	SIMPLEUI_CORE::Vector2 MeasureTextEx(FT_Font& font, const char* text, float size, int spacing);
@@ -651,6 +657,187 @@ namespace FT_TextManagement {
 		float fontSize, int spacing, SIMPLEUI_CORE::Color tint, 
 		std::vector<SIMPLEUI_CORE::Color>* c=nullptr, TexturedTextLabelData* textlabeldata=nullptr);
 }
+
+struct RectInstance {
+	float x, y, w, h;
+	float ox, oy, rot, z;
+	float dx, dy, dw, dh;
+	float u0, v0, u1, v1;
+	unsigned char r, g, b, a;
+	unsigned char br, bg, bb, ba;
+	float inset;
+	float clip;
+	float shape;
+	float gu0, gv0, gu1, gv1;
+	float gradRot;
+	float gradUse;
+};
+
+struct SIMPLEUI_CONTEXT {
+	SIMPLEUI_CONTEXT() {
+    	CoreContextID = SIMPLEUI_CORE::CreateCoreContext();
+	}
+
+	~SIMPLEUI_CONTEXT() {
+    	SIMPLEUI_CORE::DeleteCoreContext(CoreContextID);
+	}
+
+	int CoreContextID = 0;
+	Instance* root = nullptr;
+
+	float DeltaTime = 0;
+	bool ALLOW_DEBUG = false;
+	bool ALLOW_FPS = false;
+	TextBox* FocusedTextBox = nullptr;
+	Object2D* HigherObject = nullptr;
+	Object2D* PreviousHigherObject = nullptr;
+
+	std::vector<Tasks::Task*> ActiveTasks;
+
+	std::unordered_map<int, Animate::Gradients::GradientAnimationData> ActiveGradientAnimations;
+	std::unordered_map<void*, Animate::Animation*> ActiveAnimations;
+	std::unordered_map<void*, Animate::SafeAnimation*> ActiveSafeAnimations;
+	std::unordered_map<Instance*, std::vector<void*>> ActiveSafeAnimationsLinks;
+
+	std::vector<IChangedSignal*> ActiveSignals;
+	std::unordered_map<Instance*, std::vector<IChangedSignal*>> SafeActiveSignals;
+	std::vector<IChangedSignal*> SignalsToDelete;
+
+	std::vector<Instance*> WillDelete; // Objects which will be deleted after drawing current frame
+
+	std::vector<std::tuple<Instance*, size_t, EventType, InstanceCallback, SIMPLEUI_CORE::MouseButton>> EventToAdd;
+	std::vector<std::tuple<Instance*, size_t>> EventToRemove;
+
+	int winWidth = 0;
+	int winHeight = 0;
+	int defaultSpacing = 0;
+	bool changeWindowSizeB = false;
+	bool windowSizeChanged = false;
+	long accurateFPS = 0;
+	bool programRunning = true;
+	SIMPLEUI_CORE::Vector2 mousePosition;
+	SIMPLEUI_CORE::Vector2 previousMousePosition = {};
+	SIMPLEUI_CORE::Vector2 previousWinSize = { -1, -1 };
+	SIMPLEUI_CORE::Vector2 windowMinimalSize = { 0,0 };
+	SIMPLEUI_CORE::Vector2 changeWindowSize = { 0,0 };
+	bool mouseOnWindow;
+	static constexpr const char* BASIC_FONT_NAME = "InterRegular";
+	static constexpr const char* DEBUG_MENU_FONT_NAME = "RobotoMono";
+	bool sceneDirty = false; // true in frame where any object hierarchy, size or position changed
+	bool changedParentThisFrame = false;
+
+	std::unordered_map<int, SIMPLEUI_CORE::Shader> shaders;
+	int rectangleRoundnessShader = -1;
+	SIMPLEUI_CORE::Shader shaderObject;
+	bool locsReady = false;
+	int mvpLoc = -1, diffuseLoc = -1;
+
+	int currentCustomShader = -1;
+	bool updateStaticShader = true;
+	int shadersCur = 0;
+
+	std::mutex imagesLoadingMtx;
+	std::unordered_map<std::string, std::pair<SIMPLEUI_CORE::Image, AtlasTexture>> loadedImages;
+	std::unordered_map<std::string, SIMPLEUI_CORE::Image> pendingImages;
+
+	size_t framesSinceStart = 0;
+	
+	long long currentUniqueObjectID = 0;
+	std::vector<uint8_t> deletedObjectsByID;
+	std::vector<long long> freeIDs;
+
+	std::vector<Atlas*> AtlasArray;
+	std::unordered_set<Atlas*> AtlasesToDelete;
+	size_t atlasTextureId = 1;
+	SIMPLEUI_CORE::RenderTexture atlasScratch{};
+	unsigned int currentBatchTexture = 0;
+	Atlas* GlyphAtlas = nullptr;
+	
+	std::vector<RectInstance> insts;
+	std::vector<FT_TextManagement::FT_Font> Fonts;
+	std::unordered_map<std::string, int> FontsIndexes;
+
+	std::vector<TextLabel*> textLabelsToUpdateTexture;
+
+	SIMPLEUI_CORE::Color windowColor = { 255,255,255,255 };
+
+	std::vector<std::tuple<std::string, std::string, int>> queuedFonts;
+	std::vector<std::tuple<std::string, std::vector<std::string>, int>> queuedFontsV;
+
+	void CollectDeadObjects();
+
+	struct ClipData {
+		float x, y, w, h;
+		float roundness, rotation;
+		SIMPLEUI_CORE::Vector2 origin;
+	};
+
+	struct ClipDesc {
+		float cx, cy, hw, hh;
+		float cosA, sinA, radius, parent;
+	};
+
+	const int MAX_CLIP_STACK_SIZE = 16384;
+	bool clipping = true;
+	std::vector<int> clipStack;
+	std::vector<ClipDesc> clips;
+
+	void PushClip(const ClipData& c);
+	void PopClip();
+	void UpdateSignals();
+
+	void SetWindowSize(int newW, int newH);
+	void SetWindowPosition(int newX, int newY);
+	void SetMinimalWindowSize(int newX, int newY);
+	void ChangeWindowColor(SIMPLEUI_CORE::Color c);
+
+	int gradientsCurrentID = 0;
+	GLuint currentBatchGradientAtlas = 0;
+	std::unordered_map<int, GradientData*> gradients;
+
+
+	// For debug
+	double acc = 0;
+	int frames = 0;
+
+	int currentColor = 0;
+
+	ScrollFrame* console = nullptr;
+	std::vector<std::string> textQueue;
+
+	Object2D* debugMenu = nullptr;
+	bool animations = true; // SOON
+	int currentFPSindex = 3;
+	bool lowGraphicsMode = false; // SOON
+	Object2D* treeFrame = nullptr;
+	Instance* currentInstance = nullptr;
+
+	bool fpsVisible = false;
+	TextLabel* labelFPS = nullptr;
+	Object2D* background = nullptr;
+
+#ifndef EXCLUDE_SIMPLEUI_EXTENSION
+	GraphBuilder* msGRAPH = nullptr;
+	size_t msSEQ = -1;
+#endif
+
+	std::vector<double> msBuffer;
+	double msAccum = 0.0;
+	double msFlushInterval = 0.1;
+	size_t msMaxPoints = 1000;
+
+	std::vector<Instance*> objects;
+    std::vector<Instance*> objects2;
+};
+
+inline std::mutex _contextManagementMutex;
+inline std::atomic<int> _currentIncrementalSimpleUIContextID = 0; 
+inline std::unordered_map<int, SIMPLEUI_CONTEXT*> _simpleUIContexts;
+thread_local inline SIMPLEUI_CONTEXT* _currentSimpleUIContextPointer = nullptr;
+SIMPLEUI_CONTEXT* GetCurrentContext();
+int CreateSimpleUIContext();
+void SetSimpleUIContext(int);
+void DeleteSimpleUIContext(int);
 
 namespace SIMPLEUI_GRAPHICS_WRAPS {
 	void DrawTextEx(FT_TextManagement::FT_Font& font, const char* text, 
@@ -667,7 +854,7 @@ AtlasTexture LoadRenderTextureOnAtlas(int width, int height, bool m, int sizeOfA
 void UnloadTextureFromAtlas(AtlasTexture& t);
 void LoadImage(const std::string& name, const std::string& path);
 void UnloadImage(const std::string& name);
-std::pair<SIMPLEUI_CORE::Image, AtlasTexture> getImage(const std::string& name);
+std::pair<SIMPLEUI_CORE::Image, AtlasTexture> GetImage(const std::string& name);
 int LoadNewShaderFromMemory(const char* vs, const char* fs);
 SIMPLEUI_CORE::Shader GetShader(int id);
 void UnloadShader(int id);
@@ -675,41 +862,10 @@ FT_TextManagement::FT_Font& getFont(int index);
 int getFontIndex(const std::string& name);
 
 namespace Animate{
-	enum Function {
-		Linear = 0,
-		Quad,
-		Cube,
-		Sine,
-		Circular,
-		Exponential,
-		Bounce
-	};
-
-	enum Ease {
-		In = 0,
-		Out,
-	};
-
 	namespace Gradients{
 		void Create(int gradientID, float seconds, const std::vector<std::pair<float, float>>&, Function func = Linear, Ease ease = In);
 		void Create(int gradientID, float seconds, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&, Function func = Linear, Ease ease = In);
 		void Create(int gradientID, float seconds, const std::vector<std::pair<float, float>>&, const std::vector<std::pair<float, SIMPLEUI_CORE::Color>>&, Function func = Linear, Ease ease = In);
-
-		struct GradientAnimationData {
-			int id{};
-			float currentTime{};
-			float endTime{};
-			Function func{};
-			Ease ease{};
-			std::vector<std::pair<float, float>> startT;
-			std::vector<std::pair<float, float>> endT;
-			std::vector<std::pair<float, SIMPLEUI_CORE::Color>> startC;
-			std::vector<std::pair<float, SIMPLEUI_CORE::Color>> endC;
-
-			bool Update();
-		};
-
-		inline std::unordered_map<int, GradientAnimationData> ActiveAnimations;
 
 		void StopAnimation(int gradientID);
 	}
@@ -760,7 +916,6 @@ int CreateGradient(
 );
 
 void DestroyGradient(int id);
-float FloatLerp(float a, float b, float t);
 
 class SUI_Text {
 	std::string text;
@@ -792,9 +947,6 @@ public:
 std::vector<int> SUI_ClusterOffsets(const std::string& s);
 
 namespace Tasks {
-	class Task;
-	inline std::vector<Task*> ActiveTasks;
-
 	class Task {
 		Task(float TimeInSeconds, std::function<void(void)> f);
 		Task() = delete;
@@ -809,10 +961,6 @@ namespace Tasks {
 	};
 
 	void UpdateTasks(float dt);
-}
-
-namespace SIMPLEUI_CONTEXT {
-	inline std::vector<IChangedSignal*> SignalsToDelete;
 }
 
 template <typename T>
@@ -876,12 +1024,6 @@ namespace Animate {
 	constexpr bool is_castable_v = is_castable<T, Y>::value;
 
 	float GetTime(Function f, Ease e, float t);
-
-	class Animation;
-	class SafeAnimation;
-	inline std::unordered_map<void*, Animation*> ActiveAnimations;
-	inline std::unordered_map<void*, SafeAnimation*> ActiveSafeAnimations;
-	inline std::unordered_map<Instance*, std::vector<void*>> ActiveSafeAnimationsLinks;
 
 	enum class AnimationType {
 		INT = 0,
@@ -947,7 +1089,7 @@ namespace Animate {
 
 			StopAnimation((void*)ptr);
 			Animation* s = new Animation(ptr, time, endValue, type, func, ease);
-			ActiveAnimations.insert({ ptr, s });
+			GetCurrentContext()->ActiveAnimations.insert({ ptr, s });
 			return s;
 		}
 	};
@@ -1011,13 +1153,13 @@ namespace Animate {
 			StopAnimation((void*)ptr);
 			SafeAnimation* s = new SafeAnimation(Link, ptr, time, endValue, type, func, ease);
 
-			ActiveSafeAnimations.insert({ ptr, s });
+			GetCurrentContext()->ActiveSafeAnimations.insert({ ptr, s });
 
-			auto an2 = ActiveSafeAnimationsLinks.find(Link);
-			if (an2 != ActiveSafeAnimationsLinks.end()) {
+			auto an2 = GetCurrentContext()->ActiveSafeAnimationsLinks.find(Link);
+			if (an2 != GetCurrentContext()->ActiveSafeAnimationsLinks.end()) {
 				an2->second.push_back(ptr);
 			} else {
-				ActiveSafeAnimationsLinks.insert({ Link, { ptr } });
+				GetCurrentContext()->ActiveSafeAnimationsLinks.insert({ Link, { ptr } });
 			}
 			return s;
 		}
@@ -1033,54 +1175,6 @@ SIMPLEUI_CORE::Vector3 GetTextCFrame(const char* text, FT_TextManagement::FT_Fon
 Instance* GetAncestorWhichParentIsScrollFrame(Instance* ptr);
 void Delete(Instance* ptr);
 void UpdateChildren(Instance*);
-
-template<typename F>
-struct function_traits : function_traits<decltype(&F::operator())> {};
-
-template<typename R, typename... Args>
-struct function_traits<R(Args...)> {
-	using result_type = R;
-	static constexpr std::size_t arity = sizeof...(Args);
-
-	template<std::size_t N>
-	using arg = std::tuple_element_t<N, std::tuple<Args...>>;
-};
-
-template<typename R, typename... Args>
-struct function_traits<R(*)(Args...)> : function_traits<R(Args...)> {};
-
-template<typename C, typename R, typename... Args>
-struct function_traits<R(C::*)(Args...)> : function_traits<R(Args...)> {};
-
-template<typename C, typename R, typename... Args>
-struct function_traits<R(C::*)(Args...) const> : function_traits<R(Args...)> {};
-
-struct InstanceCallback {
-	std::function<void(Instance*, Instance*)> func;
-
-	InstanceCallback() = default;
-
-	template<typename F, typename = std::enable_if_t<!std::is_same_v<std::decay_t<F>, InstanceCallback>>>
-	InstanceCallback(F&& f) {
-		if constexpr (std::is_invocable_v<F, Instance*, Instance*>) {
-			func = std::forward<F>(f);
-		} else if constexpr (std::is_invocable_v<F, Instance*>) {
-			func = [f = std::forward<F>(f)](Instance* a, Instance*) mutable {
-				f(a);
-			};
-		} else {
-			std::string t = typeid(typename function_traits<std::decay_t<F>>::template arg<0>).name();
-			std::cout << RED_ANSI << "Can't create function (" << t << "), expected types: (Instance*, ?Instance*)" << DEFAULT_ANSI << std::endl;
-		}
-	}
-
-	void operator()(Instance* a, Instance* b=nullptr) const;
-};
-
-namespace SIMPLEUI_CONTEXT {
-	inline std::vector<std::tuple<Instance*, int, EventType, InstanceCallback, SIMPLEUI_CORE::MouseButton>> EventToAdd;
-	inline std::vector<std::tuple<Instance*, int>> EventToRemove;
-}
 
 class ParentInstance {
 	friend class Instance;
@@ -1176,7 +1270,7 @@ protected:
 	bool DontSeekParent = false;
 	bool DestroyCalled = false;
 	bool updateChildrenZIndex = true;
-	int currentEventID = 0;
+	size_t currentEventID = 0;
 	Instance* AncestorScrollFrame = nullptr;
 	bool inSectorQueue = false;
 public:
@@ -1187,7 +1281,7 @@ public:
 protected:
 	bool updateWhenWillBeVisible = true;
 	bool __ParentObject{};
-	std::vector<std::tuple<int, EventType, InstanceCallback, SIMPLEUI_CORE::MouseButton>> events;
+	std::vector<std::tuple<size_t, EventType, InstanceCallback, SIMPLEUI_CORE::MouseButton>> events;
 public:
 	std::string Name = "Instance";
 protected:
@@ -1201,8 +1295,8 @@ protected:
 	Instance() = delete;
 	virtual ~Instance() {}
 public:
-	int AddEvent(EventType t, InstanceCallback f, SIMPLEUI_CORE::MouseButton m=MOUSE_NONE);
-	void RemoveEvent(int id);
+	size_t AddEvent(EventType t, InstanceCallback f, SIMPLEUI_CORE::MouseButton m=MOUSE_NONE);
+	void RemoveEvent(size_t id);
 	virtual bool HasEvent(EventType t) const;
 	void SetParent(Instance* ptr);
 	Instance* FindChild(const std::string& name) const;
@@ -1454,40 +1548,24 @@ public:
 	}
 };
 
-struct RectInstance {
-	float x, y, w, h;
-	float ox, oy, rot, z;
-	float dx, dy, dw, dh;
-	float u0, v0, u1, v1;
-	unsigned char r, g, b, a;
-	unsigned char br, bg, bb, ba;
-	float inset;
-	float clip;
-	float shape;
-	float gu0, gv0, gu1, gv1;
-	float gradRot;
-	float gradUse;
-};
-
 namespace RectGPU {
 	constexpr int MaxQuads = 65536;
 	constexpr int RingMultiplier = 4;
 	constexpr int RingCapacity = MaxQuads * RingMultiplier;
 
-	inline GLuint vao = 0;
-	inline GLuint cornersVbo = 0;
-	inline GLuint vbo = 0;
-	inline GLuint ebo = 0;
+	thread_local inline GLuint vao = 0;
+	thread_local inline GLuint cornersVbo = 0;
+	thread_local inline GLuint vbo = 0;
+	thread_local inline GLuint ebo = 0;
+	thread_local inline int vboCursor = 0;
+	thread_local inline GLuint gradientAtlasId = 0;
 	#ifndef GLES30
-		inline GLuint clipSsbo = 0;
-		inline size_t clipSsboCapacity = 0;
+		thread_local inline GLuint clipSsbo = 0;
+		thread_local inline size_t clipSsboCapacity = 0;
 	#else
-		inline GLuint clipTex = 0;
-		inline int clipTexHeight = 0;
+		thread_local inline GLuint clipTex = 0;
+		thread_local inline int clipTexHeight = 0;
 	#endif
-	inline int vboCursor = 0;
-	inline std::vector<RectInstance> insts;
-	inline GLuint gradientAtlasId = 0;
 
 	void Init();
 	void UploadClips(const void* data, size_t bytes);
@@ -1506,6 +1584,7 @@ namespace RectGPU {
 		float gradRotation = 0);
 
 	void Invalidate();
+	void Release();
 }
 
 void DrawRoundRectBatch(const RoundRectData& r);
@@ -1648,7 +1727,7 @@ class LineEx : public Instance { // it cannot contain Object2D inheritors inside
 			current = obj->Parent;
 		}
 
-		return { {pos1.x * SIMPLEUI_CONTEXT::winWidth, pos1.y * SIMPLEUI_CONTEXT::winHeight}, {pos2.x * SIMPLEUI_CONTEXT::winWidth, pos2.y * SIMPLEUI_CONTEXT::winHeight} };
+		return { {pos1.x * GetCurrentContext()->winWidth, pos1.y * GetCurrentContext()->winHeight}, {pos2.x * GetCurrentContext()->winWidth, pos2.y * GetCurrentContext()->winHeight} };
 	}
 protected:
 	LineEx(bool a) : Instance(a) {
@@ -1679,11 +1758,11 @@ public:
 	}
 
 	void Update(bool posOrSizeChanged) override {
-		if (lastUpdateFrame == SIMPLEUI_CONTEXT::framesSinceStart) return;
-		lastUpdateFrame = SIMPLEUI_CONTEXT::framesSinceStart;
+		if (lastUpdateFrame == GetCurrentContext()->framesSinceStart) return;
+		lastUpdateFrame = GetCurrentContext()->framesSinceStart;
 
 		EventHandler();
-		if (SIMPLEUI_CONTEXT::deletedObjectsByID[UniqueID]) return;
+		if (GetCurrentContext()->deletedObjectsByID[UniqueID]) return;
 		Draw();
 	}
 
@@ -1819,12 +1898,12 @@ protected:
 	~TextLabel() override;
 public:
 	SUI_Text Text = "";
-	SUI_Text FontFace = SIMPLEUI_CONTEXT::BASIC_FONT_NAME;
+	SUI_Text FontFace = GetCurrentContext()->BASIC_FONT_NAME;
 	float TextTransparency = 0.0f;
 	TextAnchorEnum TextAnchor = TextAnchorEnum::CENTER;
 	SIMPLEUI_CORE::Color TextColor = { 0,0,0,255 };
 	int TextSize = -1;
-	int Spacing = SIMPLEUI_CONTEXT::defaultSpacing;
+	int Spacing = GetCurrentContext()->defaultSpacing;
 	int MaxVisibleSymbols = -1;
 	bool MaxVisibleRight = false;
 	bool RoundText = true; // Cropping text which pixels placed out of rounded border
@@ -1912,7 +1991,7 @@ public:
 	SIMPLEUI_CORE::Color CursorColor = { 0,0,0,255 };
 	float CursorRoundness = 0;
 	SUI_Text Text = "";
-	SUI_Text FontFace = SIMPLEUI_CONTEXT::BASIC_FONT_NAME;
+	SUI_Text FontFace = GetCurrentContext()->BASIC_FONT_NAME;
 	SUI_Text PlaceholderText = "PlaceholderText";
 	SIMPLEUI_CORE::Color PlaceholderTextColor = { 150, 150, 150, 255 };
 	SIMPLEUI_CORE::Color TextColor = { 0,0,0,255 };
@@ -1922,7 +2001,7 @@ public:
 	float TextTransparency = 0;
 	std::string AllowedSymbols = "";
 	std::string DisallowedSymbols = "";
-	int Spacing = SIMPLEUI_CONTEXT::defaultSpacing;
+	int Spacing = GetCurrentContext()->defaultSpacing;
 	char HideText = '\0';
 	bool ClearOnClick = false;
 	TextBoxNextLine EnterInputCondition = TextBoxNextLine::TEXTBOX_NEXTLINE_ENTER;
@@ -2038,20 +2117,6 @@ class CheckBox;
 #endif
 
 namespace SIMPLEUI_DEBUG {
-	inline bool fpsVisible = false;
-	inline TextLabel* labelFPS = nullptr;
-	inline Object2D* background = nullptr;
-
-#ifndef EXCLUDE_SIMPLEUI_EXTENSION
-	inline GraphBuilder* msGRAPH = nullptr;
-	inline size_t msSEQ = -1;
-#endif
-
-	inline std::vector<double> msBuffer;
-	inline double msAccum = 0.0;
-	inline constexpr double msFlushInterval = 0.1;
-	inline constexpr size_t msMaxPoints = 1000;
-
 	void ToggleDebug();
 	void ToggleFrameTimeGraph();
 	void ToggleFPS();
@@ -2080,17 +2145,6 @@ namespace SIMPLEUI_DEBUG {
 		{153,153,255,255},
 		{0,51,102,255}
 	};
-	inline int currentColor = 0;
-
-	inline ScrollFrame* console = nullptr;
-	inline std::vector<std::string> textQueue;
-
-	inline Object2D* debugMenu = nullptr;
-	inline bool Animations = true; // SOON
-	inline int currentFPSindex = 3;
-	inline bool lowGraphicsMode = false; // SOON
-	inline Object2D* treeFrame = nullptr;
-	inline Instance* currentInstance = nullptr;
 };
 
 void UpdateHigher(Instance* StartInstance);
@@ -2137,7 +2191,7 @@ void ChangedSignal<T>::Update() {
 
 template <typename T>
 ChangedSignal<T>::ChangedSignal(T& p, std::function<void(void)> func) : SignalPTR(&p), Callback(func) {
-    SIMPLEUI_CONTEXT::ActiveSignals.push_back(this);
+    GetCurrentContext()->ActiveSignals.push_back(this);
     LastValue = new T(p);
 }
 
@@ -2163,11 +2217,11 @@ void SafeChangedSignal<T>::Update() {
 
 template <typename T>
 SafeChangedSignal<T>::SafeChangedSignal(Instance* linked, T& p, std::function<void(void)> func) : SignalPTR(&p), Callback(func), LinkedTo(linked) {
-    auto it = SIMPLEUI_CONTEXT::SafeActiveSignals.find(linked);
-    if (it != SIMPLEUI_CONTEXT::SafeActiveSignals.end()) {
+    auto it = GetCurrentContext()->SafeActiveSignals.find(linked);
+    if (it != GetCurrentContext()->SafeActiveSignals.end()) {
         it->second.push_back(this);
     } else {
-        SIMPLEUI_CONTEXT::SafeActiveSignals.insert({linked, {this}});
+        GetCurrentContext()->SafeActiveSignals.insert({linked, {this}});
     }
 
     LastValue = new T(p);
@@ -2194,7 +2248,7 @@ void AtomicChangedSignal<T>::Update() {
 
 template <typename T>
 AtomicChangedSignal<T>::AtomicChangedSignal(std::atomic<T>& p, std::function<void(void)> func) : SignalPTR(p), Callback(func) {
-    SIMPLEUI_CONTEXT::ActiveSignals.push_back(this);
+    GetCurrentContext()->ActiveSignals.push_back(this);
     LastValue.store(p.load());
 }
 

@@ -4,8 +4,11 @@ using SIMPLEUI_CORE::Color;
 using SIMPLEUI_CORE::Vector2;
 
 int main() {
-    SIMPLEUI_CONTEXT::ChangeWindowColor(Color{ 16, 18, 22, 255 });
-    SIMPLEUI_CONTEXT::SetMinimalWindowSize(820, 560);
+    int context = CreateSimpleUIContext();
+    SetSimpleUIContext(context);
+
+    GetCurrentContext()->ChangeWindowColor(Color{ 16, 18, 22, 255 });
+    GetCurrentContext()->SetMinimalWindowSize(820, 560);
 
     Instance* root = GetRoot();
 
@@ -39,7 +42,7 @@ int main() {
     TextBox* userBox = TextBox::New(panel);
     userBox->Name = "UsernameBox";
     userBox->PositionOffset = Vector2{ 28.0f, 54.0f };
-    userBoxOffset = Vector2{ 332.0f, 40.0f };
+    userBox->SizeOffset = Vector2{ 332.0f, 40.0f };
     userBox->BackgroundColor = Color{ 18, 20, 27, 255 };
     userBox->BorderThickness = 1;
     userBox->BorderColor = Color{ 60, 68, 88, 255 };
@@ -54,7 +57,7 @@ int main() {
     userBox->EnterInputCondition = TEXTBOX_NEXTLINE_NOT_ALLOWED;
     userBox->AddEvent(TEXT_CHANGED, [charCount](Instance* self) {
         TextBox* tb = static_cast<TextBox*>(self);
-        size_t len = tb->Size() > 0 ? tb->Size() - 1 : 0;
+        size_t len = tb->size() > 0 ? tb->size() - 1 : 0;
         charCount->Text = std::to_string(len) + " / 20";
     });
 
@@ -182,12 +185,13 @@ int main() {
     TextLabel* summary = makeLabel(panel, "Active flags: 0", 400.0f, 430.0f, 300.0f);
 
     checks->OnToggle([checks, optA, optB, optC, summary](Instance*, int id, bool val) {
-        if (id == optB) SIMPLEUI_CONTEXT::ALLOW_FPS = val;
-        if (id == optC) SIMPLEUI_CONTEXT::ALLOW_DEBUG = val;
+        if (id == optB) GetCurrentContext()->ALLOW_FPS = val;
+        if (id == optC) GetCurrentContext()->ALLOW_DEBUG = val;
         int count = (checks->GetValue(optA) ? 1 : 0) + (checks->GetValue(optB) ? 1 : 0) + (checks->GetValue(optC) ? 1 : 0);
         summary->Text = "Active flags: " + std::to_string(count);
     });
 
     StartNewWindow(root, WindowData{ 960, 620, 0 }, "simpleUI - Inputs & Widgets");
+    DeleteSimpleUIContext(context);
     return 0;
 }

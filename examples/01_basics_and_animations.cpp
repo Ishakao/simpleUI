@@ -4,9 +4,12 @@ using SIMPLEUI_CORE::Color;
 using SIMPLEUI_CORE::Vector2;
 
 int main() {
-    SIMPLEUI_CONTEXT::ChangeWindowColor(Color{ 18, 20, 26, 255 });
-    SIMPLEUI_CONTEXT::SetMinimalWindowSize(720, 480);
-    SIMPLEUI_CONTEXT::ALLOW_FPS = true;
+    int context = CreateSimpleUIContext();
+    SetSimpleUIContext(context);
+
+    GetCurrentContext()->ChangeWindowColor(Color{ 18, 20, 26, 255 });
+    GetCurrentContext()->SetMinimalWindowSize(720, 480);
+    GetCurrentContext()->ALLOW_FPS = true;
 
     Instance* root = GetRoot();
 
@@ -76,7 +79,7 @@ int main() {
     spinner->Roundness = 0.4f;
     spinner->AddEvent(TICK, [](Instance* self) {
         Object2D* o = static_cast<Object2D*>(self);
-        o->Rotation = std::fmod(o->Rotation + SIMPLEUI_CONTEXT::DeltaTime * 70.0f, 360.0f);
+        o->Rotation = std::fmod(o->Rotation + GetCurrentContext()->DeltaTime * 70.0f, 360.0f);
     });
 
     TextLabel* status = TextLabel::New(card);
@@ -137,5 +140,6 @@ int main() {
     }, MOUSE_LEFT);
 
     StartNewWindow(root, WindowData{ 960, 600, 0 }, "simpleUI - Basics & Animations");
+    DeleteSimpleUIContext(context);
     return 0;
 }

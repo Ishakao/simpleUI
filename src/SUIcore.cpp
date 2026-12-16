@@ -4,6 +4,41 @@
 
 namespace SIMPLEUI_CORE {
 
+void SetCoreContext(int contextID) {
+    std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+
+    auto it = _CoreContexts.find(contextID);
+    if (it != _CoreContexts.end()) {
+        _currentCoreContextPointer = it->second;
+        return;
+    }
+}
+
+Context* GetCurrentCoreContext() {
+    return _currentCoreContextPointer;
+}
+
+int CreateCoreContext() {
+    std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+
+    int id = _currentIncrementalCoreContextID.load(std::memory_order_acquire);
+    _currentIncrementalCoreContextID.store(_currentIncrementalCoreContextID + 1, std::memory_order_release);
+    Context* ctx = new Context;
+    _CoreContexts.insert({id, ctx});
+    return id;
+}
+
+void DeleteCoreContext(int contextID) {
+    std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+    
+    auto it = _CoreContexts.find(contextID);
+    if (it != _CoreContexts.end()) {
+        if (it->second == _currentCoreContextPointer) _currentCoreContextPointer = nullptr;
+        delete it->second;
+        _CoreContexts.erase(it);
+    }
+}
+
 void OrthoYDown(float* m, float w, float h) {
     std::memset(m, 0, 16 * sizeof(float));
     m[0] = 2.0f / w;
@@ -150,18 +185,18 @@ Image ImageCopy(const Image& img) {
 GLenum CheckGLError(const char* where) {
 	GLenum err = glGetError();
 	if (err != GL_NO_ERROR) {
-		g.lastGLError = err;
+		GetCurrentCoreContext()->lastGLError = err;
 		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "GL error 0x%x at %s", err, where ? where : "?");
 		if (err == GL_OUT_OF_MEMORY) {
 			#ifdef SIMPLEUI_MOBILE
-				g.lowMemoryWarning = true;
-				g.onLowMemory();
+				GetCurrentCoreContext()->lowMemoryWarning = true;
+				GetCurrentCoreContext()->onLowMemory();
 			#endif
 		}
 	}
 	if (err == GL_CONTEXT_LOST) {
 		#ifdef SIMPLEUI_MOBILE
-			g.needsGpuReload = true;
+			GetCurrentCoreContext()->needsGpuReload = true;
 		#endif
 	}
 	return err;
@@ -472,13 +507,13 @@ BlendState BlendStateFor(BlendMode m) {
 	case BLEND_ADDITIVE:   return { GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE, GL_FUNC_ADD, GL_FUNC_ADD, true };
 	case BLEND_MULTIPLIED: return { GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_FUNC_ADD, GL_FUNC_ADD, true };
 	case BLEND_REPLACE:    return { GL_ONE, GL_ZERO, GL_ONE, GL_ZERO, GL_FUNC_ADD, GL_FUNC_ADD, false };
-	case BLEND_CUSTOM_SEPARATE: return g.custom;
+	case BLEND_CUSTOM_SEPARATE: return GetCurrentCoreContext()->custom;
 	}
-	return g.custom;
+	return GetCurrentCoreContext()->custom;
 }
 
 void ApplyBlend() {
-	BlendState s = BlendStateFor(g.blend);
+	BlendState s = BlendStateFor(GetCurrentCoreContext()->blend);
 	if (!s.enabled) {
 		glDisable(GL_BLEND);
 		return;
@@ -489,43 +524,43 @@ void ApplyBlend() {
 }
 
 void SetBlendFactorsSeparate(GLenum srcRGB, GLenum dstRGB, GLenum srcA, GLenum dstA, GLenum eqRGB, GLenum eqA) {
-	g.custom = { srcRGB, dstRGB, srcA, dstA, eqRGB, eqA, true };
+	GetCurrentCoreContext()->custom = { srcRGB, dstRGB, srcA, dstA, eqRGB, eqA, true };
 }
 
 void BeginBlendMode(BlendMode m) {
-	g.flush();
-	g.blend = m;
+	GetCurrentCoreContext()->flush();
+	GetCurrentCoreContext()->blend = m;
 	ApplyBlend();
 }
 
 void EndBlendMode() {
-	g.flush();
-	g.blend = BLEND_ALPHA;
+	GetCurrentCoreContext()->flush();
+	GetCurrentCoreContext()->blend = BLEND_ALPHA;
 	ApplyBlend();
 }
 
 void BeginTextureMode(const RenderTexture& rt) {
-	g.flush();
+	GetCurrentCoreContext()->flush();
 	glBindFramebuffer(GL_FRAMEBUFFER, rt.id);
 	glViewport(0, 0, rt.texture.width, rt.texture.height);
-	OrthoYUp(g.mvp, (float)rt.texture.width, (float)rt.texture.height);
+	OrthoYUp(GetCurrentCoreContext()->mvp, (float)rt.texture.width, (float)rt.texture.height);
 }
 
 void EndTextureMode() {
-	g.flush();
-	glBindFramebuffer(GL_FRAMEBUFFER, g.ownsWindow ? 0 : g.stateBackup.fbo);
-	glViewport(0, 0, g.fbW, g.fbH);
-	OrthoYDown(g.mvp, (float)g.winW, (float)g.winH);
+	GetCurrentCoreContext()->flush();
+	glBindFramebuffer(GL_FRAMEBUFFER, GetCurrentCoreContext()->ownsWindow ? 0 : GetCurrentCoreContext()->stateBackup.fbo);
+	glViewport(0, 0, GetCurrentCoreContext()->fbW, GetCurrentCoreContext()->fbH);
+	OrthoYDown(GetCurrentCoreContext()->mvp, (float)GetCurrentCoreContext()->winW, (float)GetCurrentCoreContext()->winH);
 }
 
 void BeginShaderMode(Shader s) {
-	g.flush();
-	g.userProgram = s.id;
+	GetCurrentCoreContext()->flush();
+	GetCurrentCoreContext()->userProgram = s.id;
 }
 
 void EndShaderMode() {
-	g.flush();
-	g.userProgram = 0;
+	GetCurrentCoreContext()->flush();
+	GetCurrentCoreContext()->userProgram = 0;
 }
 
 GLuint CompileStage(GLenum type, const char* src) {
@@ -582,29 +617,29 @@ int GetShaderLocation(Shader s, const char* name) {
 }
 
 bool InitCore(int w, int h) {
-	g.winW = w;
-	g.winH = h;
-	OrthoYDown(g.mvp, (float)w, (float)h);
+	GetCurrentCoreContext()->winW = w;
+	GetCurrentCoreContext()->winH = h;
+	OrthoYDown(GetCurrentCoreContext()->mvp, (float)w, (float)h);
 
 	#ifndef GLES30
-		glCreateVertexArrays(1, &g.vao);
-		glCreateBuffers(1, &g.vbo);
-		glNamedBufferStorage(g.vbo, sizeof(Vertex) * 6, nullptr, GL_DYNAMIC_STORAGE_BIT);
-		glVertexArrayVertexBuffer(g.vao, 0, g.vbo, 0, sizeof(Vertex));
-		glEnableVertexArrayAttrib(g.vao, 0);
-		glEnableVertexArrayAttrib(g.vao, 1);
-		glEnableVertexArrayAttrib(g.vao, 2);
-		glVertexArrayAttribFormat(g.vao, 0, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
-		glVertexArrayAttribFormat(g.vao, 1, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, u));
-		glVertexArrayAttribFormat(g.vao, 2, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Vertex, r));
-		glVertexArrayAttribBinding(g.vao, 0, 0);
-		glVertexArrayAttribBinding(g.vao, 1, 0);
-		glVertexArrayAttribBinding(g.vao, 2, 0);
+		glCreateVertexArrays(1, &GetCurrentCoreContext()->vao);
+		glCreateBuffers(1, &GetCurrentCoreContext()->vbo);
+		glNamedBufferStorage(GetCurrentCoreContext()->vbo, sizeof(Vertex) * 6, nullptr, GL_DYNAMIC_STORAGE_BIT);
+		glVertexArrayVertexBuffer(GetCurrentCoreContext()->vao, 0, GetCurrentCoreContext()->vbo, 0, sizeof(Vertex));
+		glEnableVertexArrayAttrib(GetCurrentCoreContext()->vao, 0);
+		glEnableVertexArrayAttrib(GetCurrentCoreContext()->vao, 1);
+		glEnableVertexArrayAttrib(GetCurrentCoreContext()->vao, 2);
+		glVertexArrayAttribFormat(GetCurrentCoreContext()->vao, 0, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
+		glVertexArrayAttribFormat(GetCurrentCoreContext()->vao, 1, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, u));
+		glVertexArrayAttribFormat(GetCurrentCoreContext()->vao, 2, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Vertex, r));
+		glVertexArrayAttribBinding(GetCurrentCoreContext()->vao, 0, 0);
+		glVertexArrayAttribBinding(GetCurrentCoreContext()->vao, 1, 0);
+		glVertexArrayAttribBinding(GetCurrentCoreContext()->vao, 2, 0);
 	#else
-		glGenVertexArrays(1, &g.vao);
-		glGenBuffers(1, &g.vbo);
-		glBindVertexArray(g.vao);
-		glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+		glGenVertexArrays(1, &GetCurrentCoreContext()->vao);
+		glGenBuffers(1, &GetCurrentCoreContext()->vbo);
+		glBindVertexArray(GetCurrentCoreContext()->vao);
+		glBindBuffer(GL_ARRAY_BUFFER, GetCurrentCoreContext()->vbo);
 		glBufferData(GL_ARRAY_BUFFER, sizeof(Vertex) * 6, nullptr, GL_DYNAMIC_DRAW);
 		glEnableVertexAttribArray(0);
 		glEnableVertexAttribArray(1);
@@ -618,11 +653,11 @@ bool InitCore(int w, int h) {
 
 	uint8_t px[4] = { 255, 255, 255, 255 };
 	Image one = { px, 1, 1 };
-	g.white = LoadTextureFromImage(one);
+	GetCurrentCoreContext()->white = LoadTextureFromImage(one);
 
 	glDisable(GL_DEPTH_TEST);
 	glDisable(GL_CULL_FACE);
-	g.blend = BLEND_ALPHA;
+	GetCurrentCoreContext()->blend = BLEND_ALPHA;
 	ApplyBlend();
 	return true;
 }
@@ -637,13 +672,13 @@ MouseButton MapSDLMouseButton(uint8_t btn) {
 }
 
 void CoreResize(int w, int h) {
-	g.winW = w;
-	g.winH = h;
-	if (g.window) {
-		SDL_GetWindowSizeInPixels(g.window, &g.fbW, &g.fbH);
+	GetCurrentCoreContext()->winW = w;
+	GetCurrentCoreContext()->winH = h;
+	if (GetCurrentCoreContext()->window) {
+		SDL_GetWindowSizeInPixels(GetCurrentCoreContext()->window, &GetCurrentCoreContext()->fbW, &GetCurrentCoreContext()->fbH);
 	} else {
-		g.fbW = w;
-		g.fbH = h;
+		GetCurrentCoreContext()->fbW = w;
+		GetCurrentCoreContext()->fbH = h;
 	}
 }
 
@@ -687,81 +722,84 @@ int GetCodepoint(const char* text, int* codepointSize) {
 }
 
 void ResetFrameInput() {
-	std::memset(g.mousePressed, 0, sizeof(g.mousePressed));
-	std::memset(g.keyRepeated, 0, sizeof(g.keyRepeated));
-	std::memset(g.mouseReleased, 0, sizeof(g.mouseReleased));
-	std::memset(g.keyPressed, 0, sizeof(g.keyPressed));
+	std::memset(GetCurrentCoreContext()->mousePressed, 0, sizeof(GetCurrentCoreContext()->mousePressed));
+	std::memset(GetCurrentCoreContext()->keyRepeated, 0, sizeof(GetCurrentCoreContext()->keyRepeated));
+	std::memset(GetCurrentCoreContext()->mouseReleased, 0, sizeof(GetCurrentCoreContext()->mouseReleased));
+	std::memset(GetCurrentCoreContext()->keyPressed, 0, sizeof(GetCurrentCoreContext()->keyPressed));
 	#ifdef SIMPLEUI_MOBILE
-		g.touch.pressed = false;
-		g.touch.released = false;
-		g.touch.delta = { 0, 0 };
+		GetCurrentCoreContext()->touch.pressed = false;
+		GetCurrentCoreContext()->touch.released = false;
+		GetCurrentCoreContext()->touch.delta = { 0, 0 };
 	#endif
-	g.mouseWheel = {0.0f, 0.0f};
-	g.charQueue.clear();
+	GetCurrentCoreContext()->mouseWheel = {0.0f, 0.0f};
+	GetCurrentCoreContext()->charQueue.clear();
 }
 
 void ProcessEvent(const SDL_Event& e) {
 	switch (e.type) {
 	case SDL_EVENT_QUIT:
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-		g.shouldClose = true;
+		GetCurrentCoreContext()->shouldClose = true;
 		break;
 	case SDL_EVENT_WINDOW_RESIZED:
 		CoreResize(e.window.data1, e.window.data2);
 		break;
 	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-		g.fbW = e.window.data1;
-		g.fbH = e.window.data2;
+		GetCurrentCoreContext()->fbW = e.window.data1;
+		GetCurrentCoreContext()->fbH = e.window.data2;
 		break;
 	case SDL_EVENT_WINDOW_MOUSE_ENTER:
-		g.cursorOnWindow = true;
+		GetCurrentCoreContext()->cursorOnWindow = true;
 		break;
 	case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-		g.cursorOnWindow = false;
+		GetCurrentCoreContext()->cursorOnWindow = false;
 		break;
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
-		std::memset(g.keyDown, 0, sizeof(g.keyDown));
-		std::memset(g.mouseDown, 0, sizeof(g.mouseDown));
+		std::memset(GetCurrentCoreContext()->keyDown, 0, sizeof(GetCurrentCoreContext()->keyDown));
+		std::memset(GetCurrentCoreContext()->mouseDown, 0, sizeof(GetCurrentCoreContext()->mouseDown));
 		break;
 	case SDL_EVENT_MOUSE_BUTTON_DOWN: {
 		MouseButton b = MapSDLMouseButton(e.button.button);
 		if (b != MOUSE_NONE) {
-			if (!g.mouseDown[b]) g.mousePressed[b] = true;
-			g.mouseDown[b] = true;
+			if (!GetCurrentCoreContext()->mouseDown[b]) GetCurrentCoreContext()->mousePressed[b] = true;
+			GetCurrentCoreContext()->mouseDown[b] = true;
 		}
 		break;
 	}
 	case SDL_EVENT_MOUSE_BUTTON_UP: {
 		MouseButton b = MapSDLMouseButton(e.button.button);
 		if (b != MOUSE_NONE) {
-			g.mouseDown[b] = false;
-			g.mouseReleased[b] = true;
+			GetCurrentCoreContext()->mouseDown[b] = false;
+			GetCurrentCoreContext()->mouseReleased[b] = true;
 		}
 		break;
 	}
 	case SDL_EVENT_MOUSE_WHEEL:
-		g.mouseWheel.y += e.wheel.y;
-		g.mouseWheel.x += e.wheel.x;
+		GetCurrentCoreContext()->mouseWheel.y += e.wheel.y;
+		GetCurrentCoreContext()->mouseWheel.x += e.wheel.x;
+		break;
+	case SDL_EVENT_MOUSE_MOTION:
+		GetCurrentCoreContext()->mousePos = { e.motion.x, e.motion.y };
 		break;
 	case SDL_EVENT_KEY_DOWN: {
 		SDL_Scancode sc = e.key.scancode;
 		if (sc > 0 and sc < SDL_SCANCODE_COUNT) {
-			if (!e.key.repeat) g.keyPressed[sc] = true;
-			g.keyRepeated[sc] = true;
-			g.keyDown[sc] = true;
+			if (!e.key.repeat) GetCurrentCoreContext()->keyPressed[sc] = true;
+			GetCurrentCoreContext()->keyRepeated[sc] = true;
+			GetCurrentCoreContext()->keyDown[sc] = true;
 		}
 		break;
 	}
 	case SDL_EVENT_KEY_UP: {
 		SDL_Scancode sc = e.key.scancode;
 		if (sc >= 0 and sc < SDL_SCANCODE_COUNT) {
-			g.keyDown[sc] = false;
+			GetCurrentCoreContext()->keyDown[sc] = false;
 		}
 		break;
 	}
 	case SDL_EVENT_TEXT_INPUT: {
 		#ifdef SIMPLEUI_MOBILE
-			g.imeComposition.clear();
+			GetCurrentCoreContext()->imeComposition.clear();
 		#endif
 
 		const char* text = e.text.text;
@@ -769,7 +807,7 @@ void ProcessEvent(const SDL_Event& e) {
 			int sz = 0;
 			int cp = GetCodepoint(text, &sz);
 			if (sz <= 0) break;
-			g.charQueue.push_back(cp);
+			GetCurrentCoreContext()->charQueue.push_back(cp);
 			text += sz;
 		}
 		break;
@@ -779,82 +817,82 @@ void ProcessEvent(const SDL_Event& e) {
 
 	#ifdef SIMPLEUI_MOBILE
 		case SDL_EVENT_WILL_ENTER_BACKGROUND:
-			g.inBackground = true;
+			GetCurrentCoreContext()->inBackground = true;
 			break;
 		case SDL_EVENT_DID_ENTER_FOREGROUND:
-			g.inBackground = false;
-			g.lastFrameTimeNS = SDL_GetTicksNS();
+			GetCurrentCoreContext()->inBackground = false;
+			GetCurrentCoreContext()->lastFrameTimeNS = SDL_GetTicksNS();
 			break;
 		case SDL_EVENT_LOW_MEMORY:
-			g.lowMemoryWarning = true;
-			g.onLowMemory(); 
+			GetCurrentCoreContext()->lowMemoryWarning = true;
+			GetCurrentCoreContext()->onLowMemory(); 
 			break;
 
 		case SDL_EVENT_FINGER_DOWN: {
-			if (!g.touch.active) {
-				g.touch.active = true;
-				g.touch.activeFinger = e.tfinger.fingerID;
-				g.touch.pos = { e.tfinger.x * g.winW, e.tfinger.y * g.winH };
-				g.touch.startPos = g.touch.pos;
-				g.touch.delta = { 0, 0 };
-				g.touch.pressed = true;
-				g.touch.dragging = false;
+			if (!GetCurrentCoreContext()->touch.active) {
+				GetCurrentCoreContext()->touch.active = true;
+				GetCurrentCoreContext()->touch.activeFinger = e.tfinger.fingerID;
+				GetCurrentCoreContext()->touch.pos = { e.tfinger.x * GetCurrentCoreContext()->winW, e.tfinger.y * GetCurrentCoreContext()->winH };
+				GetCurrentCoreContext()->touch.startPos = GetCurrentCoreContext()->touch.pos;
+				GetCurrentCoreContext()->touch.delta = { 0, 0 };
+				GetCurrentCoreContext()->touch.pressed = true;
+				GetCurrentCoreContext()->touch.dragging = false;
 
-				g.mousePressed[MOUSE_BUTTON_LEFT] = true;
-				g.mouseDown[MOUSE_BUTTON_LEFT] = true;
+				GetCurrentCoreContext()->mousePressed[MOUSE_BUTTON_LEFT] = true;
+				GetCurrentCoreContext()->mouseDown[MOUSE_BUTTON_LEFT] = true;
 			}
 			break;
 		}
 		case SDL_EVENT_FINGER_MOTION: {
-			if (g.touch.active and e.tfinger.fingerID == g.touch.activeFinger) {
-				Vector2 next = { e.tfinger.x * g.winW, e.tfinger.y * g.winH };
-				g.touch.delta.x += next.x - g.touch.pos.x;
-				g.touch.delta.y += next.y - g.touch.pos.y;
-				g.touch.pos = next;
+			if (GetCurrentCoreContext()->touch.active and e.tfinger.fingerID == GetCurrentCoreContext()->touch.activeFinger) {
+				Vector2 next = { e.tfinger.x * GetCurrentCoreContext()->winW, e.tfinger.y * GetCurrentCoreContext()->winH };
+				GetCurrentCoreContext()->touch.delta.x += next.x - GetCurrentCoreContext()->touch.pos.x;
+				GetCurrentCoreContext()->touch.delta.y += next.y - GetCurrentCoreContext()->touch.pos.y;
+				GetCurrentCoreContext()->touch.pos = next;
 
-				if (!g.touch.dragging) {
-					float dx = next.x - g.touch.startPos.x;
-					float dy = next.y - g.touch.startPos.y;
-					if (dx * dx + dy * dy >= g.touch.dragThreshold * g.touch.dragThreshold) {
-						g.touch.dragging = true;
+				if (!GetCurrentCoreContext()->touch.dragging) {
+					float dx = next.x - GetCurrentCoreContext()->touch.startPos.x;
+					float dy = next.y - GetCurrentCoreContext()->touch.startPos.y;
+					if (dx * dx + dy * dy >= GetCurrentCoreContext()->touch.dragThreshold * GetCurrentCoreContext()->touch.dragThreshold) {
+						GetCurrentCoreContext()->touch.dragging = true;
 					}
 				}
 			}
 			break;
 		}
 		case SDL_EVENT_FINGER_UP: {
-			if (g.touch.active and e.tfinger.fingerID == g.touch.activeFinger) {
-				bool wasDragging = g.touch.dragging;
-				g.touch.pos = { e.tfinger.x * g.winW, e.tfinger.y * g.winH };
-				g.touch.active = false;
-				g.touch.released = true;
-				g.touch.dragging = false;
+			if (GetCurrentCoreContext()->touch.active and e.tfinger.fingerID == GetCurrentCoreContext()->touch.activeFinger) {
+				bool wasDragging = GetCurrentCoreContext()->touch.dragging;
+				GetCurrentCoreContext()->touch.pos = { e.tfinger.x * GetCurrentCoreContext()->winW, e.tfinger.y * GetCurrentCoreContext()->winH };
+				GetCurrentCoreContext()->touch.active = false;
+				GetCurrentCoreContext()->touch.released = true;
+				GetCurrentCoreContext()->touch.dragging = false;
 
-				g.mouseDown[MOUSE_BUTTON_LEFT] = false;
+				GetCurrentCoreContext()->mouseDown[MOUSE_BUTTON_LEFT] = false;
 				if (!wasDragging) {
-					g.mouseReleased[MOUSE_BUTTON_LEFT] = true;
+					GetCurrentCoreContext()->mouseReleased[MOUSE_BUTTON_LEFT] = true;
 				}
 			}
 			break;
 		}
 		case SDL_EVENT_FINGER_CANCELED: {
-			if (g.touch.active and e.tfinger.fingerID == g.touch.activeFinger) {
-				g.touch.active = false;
-				g.touch.dragging = false;
-				g.mouseDown[MOUSE_BUTTON_LEFT] = false;
+			if (GetCurrentCoreContext()->touch.active and e.tfinger.fingerID == GetCurrentCoreContext()->touch.activeFinger) {
+				GetCurrentCoreContext()->touch.active = false;
+				GetCurrentCoreContext()->touch.dragging = false;
+				GetCurrentCoreContext()->mouseDown[MOUSE_BUTTON_LEFT] = false;
 			}
 			break;
 		}
 
 		case SDL_EVENT_TEXT_EDITING: {
-			g.imeComposition = e.edit.text ? e.edit.text : "";
-			g.imeCursor = e.edit.start;
-			g.imeSelectionLen = e.edit.length;
+			GetCurrentCoreContext()->imeComposition = e.edit.text ? e.edit.text : "";
+			GetCurrentCoreContext()->imeCursor = e.edit.start;
+			GetCurrentCoreContext()->imeSelectionLen = e.edit.length;
 			break;	
 		}
 	#endif
 	case SDL_EVENT_TERMINATING:
-		g.shouldClose = true;
+		GetCurrentCoreContext()->shouldClose = true;
 		break;
 
 	default:
@@ -862,12 +900,55 @@ void ProcessEvent(const SDL_Event& e) {
 	}
 }
 
+static SDL_WindowID EventWindowID(const SDL_Event& e) {
+    if (e.type >= SDL_EVENT_WINDOW_FIRST and e.type <= SDL_EVENT_WINDOW_LAST) return e.window.windowID;
+    switch (e.type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: return e.key.windowID;
+    case SDL_EVENT_TEXT_INPUT: return e.text.windowID;
+    case SDL_EVENT_TEXT_EDITING: return e.edit.windowID;
+    case SDL_EVENT_MOUSE_MOTION: return e.motion.windowID;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: return e.button.windowID;
+    case SDL_EVENT_MOUSE_WHEEL: return e.wheel.windowID;
+    default: return 0;
+    }
+}
+
+static void PushEvent(Context* c, const SDL_Event& e) {
+    QueuedEvent q{ e, {} };
+    if (e.type == SDL_EVENT_TEXT_INPUT and e.text.text) q.text = e.text.text;
+    if (e.type == SDL_EVENT_TEXT_EDITING and e.edit.text) q.text = e.edit.text;
+    std::lock_guard<std::mutex> lk(c->eventMutex);
+    c->pendingEvents.push_back(std::move(q));
+}
+
 void PollEvents() {
-	ResetFrameInput();
-	SDL_Event e;
-	while (SDL_PollEvent(&e)) {
-		ProcessEvent(e);
-	}
+    ResetFrameInput();
+    Context* self = GetCurrentCoreContext();
+
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        SDL_WindowID wid = EventWindowID(e);
+        std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+        if (wid == 0) {
+            for (auto& kv : _CoreContexts) if (kv.second->windowReady) PushEvent(kv.second, e);
+        } else {
+            auto it = _windowOwners.find(wid);
+            if (it != _windowOwners.end()) PushEvent(it->second, e);
+        }
+    }
+
+    std::deque<QueuedEvent> mine;
+    {
+        std::lock_guard<std::mutex> lk(self->eventMutex);
+        mine.swap(self->pendingEvents);
+    }
+    for (QueuedEvent& q : mine) {
+        if (q.e.type == SDL_EVENT_TEXT_INPUT) q.e.text.text = q.text.c_str();
+        if (q.e.type == SDL_EVENT_TEXT_EDITING) q.e.edit.text = q.text.c_str();
+        ProcessEvent(q.e);
+    }
 }
 
 GLStateBackup SaveGLState() {
@@ -911,57 +992,57 @@ void RestoreGLState(const GLStateBackup& s) {
 }
 
 void BeginOverlay(int winW, int winH, int fbW, int fbH, float dt) {
-	g.stateBackup = SaveGLState();
-	g.winW = winW;
-	g.winH = winH;
-	g.fbW = fbW;
-	g.fbH = fbH;
-	g.frameTime = dt;
+	GetCurrentCoreContext()->stateBackup = SaveGLState();
+	GetCurrentCoreContext()->winW = winW;
+	GetCurrentCoreContext()->winH = winH;
+	GetCurrentCoreContext()->fbW = fbW;
+	GetCurrentCoreContext()->fbH = fbH;
+	GetCurrentCoreContext()->frameTime = dt;
 
 	glViewport(0, 0, fbW, fbH);
 	glDisable(GL_DEPTH_TEST);
 	glDisable(GL_CULL_FACE);
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	OrthoYDown(g.mvp, (float)winW, (float)winH);
+	OrthoYDown(GetCurrentCoreContext()->mvp, (float)winW, (float)winH);
 }
 
 void EndOverlay() {
-	g.flush();
-	RestoreGLState(g.stateBackup);
+	GetCurrentCoreContext()->flush();
+	RestoreGLState(GetCurrentCoreContext()->stateBackup);
 	ResetFrameInput();
 }
 
 void restoreGPUcontext();
 
 void DebugKillGLContext() {
-	if (!g.window) return;
-	SDL_GL_MakeCurrent(g.window, nullptr);
-	if (g.glContext) {
-		SDL_GL_DestroyContext(g.glContext);
-		g.glContext = nullptr;
+	if (!GetCurrentCoreContext()->window) return;
+	SDL_GL_MakeCurrent(GetCurrentCoreContext()->window, nullptr);
+	if (GetCurrentCoreContext()->glContext) {
+		SDL_GL_DestroyContext(GetCurrentCoreContext()->glContext);
+		GetCurrentCoreContext()->glContext = nullptr;
 	}
 }
 
 void BeginDrawing() {
 	#ifdef SIMPLEUI_MOBILE
-		if (g.inBackground) return;
+		if (GetCurrentCoreContext()->inBackground) return;
 
 		if (SDL_GL_GetCurrentContext() == nullptr) {
-			g.needsGpuReload = true;
+			GetCurrentCoreContext()->needsGpuReload = true;
 			restoreGPUcontext();
 			return;
 		}
 	#endif
 	
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glViewport(0, 0, g.fbW, g.fbH);
-	OrthoYDown(g.mvp, (float)g.winW, (float)g.winH);
+	glViewport(0, 0, GetCurrentCoreContext()->fbW, GetCurrentCoreContext()->fbH);
+	OrthoYDown(GetCurrentCoreContext()->mvp, (float)GetCurrentCoreContext()->winW, (float)GetCurrentCoreContext()->winH);
 }
 
 void ClearBackground(Color c) {
 	#ifdef SIMPLEUI_MOBILE
-		if (g.inBackground) return;
+		if (GetCurrentCoreContext()->inBackground) return;
 	#endif
 	glClearColor(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
@@ -969,53 +1050,53 @@ void ClearBackground(Color c) {
 
 void EndDrawing() {
 	#ifdef SIMPLEUI_MOBILE
-		if (g.inBackground) {
+		if (GetCurrentCoreContext()->inBackground) {
 			SDL_Delay(16);
-			g.lastFrameTimeNS = SDL_GetTicksNS();
-			g.frameTime = 0.0f;
+			GetCurrentCoreContext()->lastFrameTimeNS = SDL_GetTicksNS();
+			GetCurrentCoreContext()->frameTime = 0.0f;
 			PollEvents();
 			return;
 		}
 	#endif
 
-	if (!g.window) return;
+	if (!GetCurrentCoreContext()->window) return;
 
 	#ifdef SIMPLEUI_MOBILE
 		if (SDL_GL_GetCurrentContext() == nullptr) {
-			g.needsGpuReload = true;
+			GetCurrentCoreContext()->needsGpuReload = true;
 			restoreGPUcontext();
 			PollEvents();
 			return;
 		}
 	#endif
 
-	g.flush();
+	GetCurrentCoreContext()->flush();
 
 	#ifdef SIMPLEUI_MOBILE
 		bool lost = CheckGLError("EndDrawing") == GL_CONTEXT_LOST;
-		bool swapped = SDL_GL_SwapWindow(g.window);
+		bool swapped = SDL_GL_SwapWindow(GetCurrentCoreContext()->window);
 		if (lost or !swapped) {
-			g.needsGpuReload = true;
+			GetCurrentCoreContext()->needsGpuReload = true;
 			restoreGPUcontext();
 			PollEvents();
 			return;
 		}
 	#else
-		SDL_GL_SwapWindow(g.window);
+		SDL_GL_SwapWindow(GetCurrentCoreContext()->window);
 	#endif
 
 	uint64_t now = SDL_GetTicksNS();
-	uint64_t elapsed = now - g.lastFrameTimeNS;
-	if (g.targetFPS > 0) {
-		uint64_t targetNS = 1000000000ULL / (uint64_t)g.targetFPS;
+	uint64_t elapsed = now - GetCurrentCoreContext()->lastFrameTimeNS;
+	if (GetCurrentCoreContext()->targetFPS > 0) {
+		uint64_t targetNS = 1000000000ULL / (uint64_t)GetCurrentCoreContext()->targetFPS;
 		if (elapsed < targetNS) {
 			SDL_DelayPrecise(targetNS - elapsed);
 			now = SDL_GetTicksNS();
-			elapsed = now - g.lastFrameTimeNS;
+			elapsed = now - GetCurrentCoreContext()->lastFrameTimeNS;
 		}
 	}
-	g.frameTime = (float)elapsed / 1e9f;
-	g.lastFrameTimeNS = now;
+	GetCurrentCoreContext()->frameTime = (float)elapsed / 1e9f;
+	GetCurrentCoreContext()->lastFrameTimeNS = now;
 
 	PollEvents();
 }
@@ -1146,49 +1227,49 @@ Color ColorFromHSV(float hue, float saturation, float value) {
 
 bool IsMouseButtonPressed(MouseButton t) {
 	if (t < 0 or t >= MOUSE_BUTTON_COUNT) return false;
-	return g.mousePressed[t];
+	return GetCurrentCoreContext()->mousePressed[t];
 }
 
 bool IsMouseButtonDown(MouseButton t) {
 	if (t < 0 or t >= MOUSE_BUTTON_COUNT) return false;
-	return g.mouseDown[t];
+	return GetCurrentCoreContext()->mouseDown[t];
 }
 
 bool IsMouseButtonUp(MouseButton t) {
 	if (t < 0 or t >= MOUSE_BUTTON_COUNT) return false;
-	return !g.mouseDown[t];
+	return !GetCurrentCoreContext()->mouseDown[t];
 }
 
 bool IsMouseButtonReleased(MouseButton t) {
 	if (t < 0 or t >= MOUSE_BUTTON_COUNT) return false;
-	return g.mouseReleased[t];
+	return GetCurrentCoreContext()->mouseReleased[t];
 }
 
 bool IsKeyPressed(int key) {
 	if (key < 0 or key >= SDL_SCANCODE_COUNT) return false;
-	return g.keyPressed[key];
+	return GetCurrentCoreContext()->keyPressed[key];
 }
 
 bool IsKeyDown(int key) {
 	if (key < 0 or key >= SDL_SCANCODE_COUNT) return false;
-	return g.keyDown[key];
+	return GetCurrentCoreContext()->keyDown[key];
 }
 
 bool IsKeyRepeated(int key) {
     if (key < 0 or key >= SDL_SCANCODE_COUNT) return false;
-    return g.keyRepeated[key];
+    return GetCurrentCoreContext()->keyRepeated[key];
 }
 
 int GetCharPressed() {
-	if (g.charQueue.empty()) return 0;
-	int cp = g.charQueue.front();
-	g.charQueue.pop_front();
+	if (GetCurrentCoreContext()->charQueue.empty()) return 0;
+	int cp = GetCurrentCoreContext()->charQueue.front();
+	GetCurrentCoreContext()->charQueue.pop_front();
 	return cp;
 }
 
 bool IsDragging() {
 #ifdef SIMPLEUI_MOBILE
-	return g.touch.dragging;
+	return GetCurrentCoreContext()->touch.dragging;
 #else
 	return false;
 #endif
@@ -1196,63 +1277,63 @@ bool IsDragging() {
 
 float GetMouseWheelMoveY() {
 #ifdef SIMPLEUI_MOBILE
-	if (g.touch.dragging) return g.touch.delta.y * 0.05f;
+	if (GetCurrentCoreContext()->touch.dragging) return GetCurrentCoreContext()->touch.delta.y * 0.05f;
 #endif
-	return g.mouseWheel.y;
+	return GetCurrentCoreContext()->mouseWheel.y;
 }
 
 float GetMouseWheelMoveX() {
 #ifdef SIMPLEUI_MOBILE
-	if (g.touch.dragging) return g.touch.delta.x * 0.05f;
+	if (GetCurrentCoreContext()->touch.dragging) return GetCurrentCoreContext()->touch.delta.x * 0.05f;
 #endif
-	return g.mouseWheel.x;
+	return GetCurrentCoreContext()->mouseWheel.x;
 }
 
 bool IsWindowReady() {
-	return g.windowReady;
+	return GetCurrentCoreContext()->windowReady;
 }
 
 bool IsWindowMaximized() {
-	return g.window and (SDL_GetWindowFlags(g.window) & SDL_WINDOW_MAXIMIZED) != 0;
+	return GetCurrentCoreContext()->window and (SDL_GetWindowFlags(GetCurrentCoreContext()->window) & SDL_WINDOW_MAXIMIZED) != 0;
 }
 
 void MaximizeWindow() {
-	if (g.window) SDL_MaximizeWindow(g.window);
+	if (GetCurrentCoreContext()->window) SDL_MaximizeWindow(GetCurrentCoreContext()->window);
 }
 
 void MinimizeWindow() {
-	if (g.window) SDL_MinimizeWindow(g.window);
+	if (GetCurrentCoreContext()->window) SDL_MinimizeWindow(GetCurrentCoreContext()->window);
 }
 
 void RestoreWindow() {
-	if (g.window) SDL_RestoreWindow(g.window);
+	if (GetCurrentCoreContext()->window) SDL_RestoreWindow(GetCurrentCoreContext()->window);
 }
 
 bool IsWindowFullscreen() {
-	return g.window and (SDL_GetWindowFlags(g.window) & SDL_WINDOW_FULLSCREEN) != 0;
+	return GetCurrentCoreContext()->window and (SDL_GetWindowFlags(GetCurrentCoreContext()->window) & SDL_WINDOW_FULLSCREEN) != 0;
 }
 
 void ToggleFullscreen() {
-	if (g.window) SDL_SetWindowFullscreen(g.window, !IsWindowFullscreen());
+	if (GetCurrentCoreContext()->window) SDL_SetWindowFullscreen(GetCurrentCoreContext()->window, !IsWindowFullscreen());
 }
 
 void SetMouseCursor(int cursor) {
-	if (cursor == g.currentCursorId) return;
+	if (cursor == GetCurrentCoreContext()->currentCursorId) return;
 	SDL_Cursor* next = SDL_CreateSystemCursor(static_cast<SDL_SystemCursor>(cursor));
 	if (!next) return;
 	SDL_SetCursor(next);
-	if (g.activeCursor) SDL_DestroyCursor(g.activeCursor);
-	g.activeCursor = next;
-	g.currentCursorId = cursor;
+	if (GetCurrentCoreContext()->activeCursor) SDL_DestroyCursor(GetCurrentCoreContext()->activeCursor);
+	GetCurrentCoreContext()->activeCursor = next;
+	GetCurrentCoreContext()->currentCursorId = cursor;
 }
 
 bool IsCursorOnWindow() {
-	return g.window and g.cursorOnWindow;
+	return GetCurrentCoreContext()->window and GetCurrentCoreContext()->cursorOnWindow;
 }
 
 Vector2 GetMousePosition() {
 	#ifdef SIMPLEUI_MOBILE
-		return g.touch.pos;
+		return GetCurrentCoreContext()->touch.pos;
 	#else
 		float x = 0.0f, y = 0.0f;
 		SDL_GetMouseState(&x, &y);
@@ -1262,45 +1343,45 @@ Vector2 GetMousePosition() {
 
 int GetWindowWidth() {
 	int w = 0, h = 0;
-	if (g.window) SDL_GetWindowSize(g.window, &w, &h);
-	else { w = g.winW; h = g.winH; }
+	if (GetCurrentCoreContext()->window) SDL_GetWindowSize(GetCurrentCoreContext()->window, &w, &h);
+	else { w = GetCurrentCoreContext()->winW; h = GetCurrentCoreContext()->winH; }
 	return w;
 }
 
 int GetWindowHeight() {
 	int w = 0, h = 0;
-	if (g.window) SDL_GetWindowSize(g.window, &w, &h);
-    else { w = g.winW; h = g.winH; }
+	if (GetCurrentCoreContext()->window) SDL_GetWindowSize(GetCurrentCoreContext()->window, &w, &h);
+    else { w = GetCurrentCoreContext()->winW; h = GetCurrentCoreContext()->winH; }
 	return h;
 }
 
 void SetWindowPosition(int x, int y) {
-	if (g.window) SDL_SetWindowPosition(g.window, x, y);
+	if (GetCurrentCoreContext()->window) SDL_SetWindowPosition(GetCurrentCoreContext()->window, x, y);
 }
 
 Vector2 GetWindowPosition() {
 	int x = 0, y = 0;
-	if (g.window) SDL_GetWindowPosition(g.window, &x, &y);
+	if (GetCurrentCoreContext()->window) SDL_GetWindowPosition(GetCurrentCoreContext()->window, &x, &y);
 	return { (float)x, (float)y };
 }
 
 void SetWindowSize(int width, int height) {
 #ifndef SIMPLEUI_MOBILE
-    if (!g.window) return;
-	SDL_SetWindowSize(g.window, width, height);
+    if (!GetCurrentCoreContext()->window) return;
+	SDL_SetWindowSize(GetCurrentCoreContext()->window, width, height);
 	CoreResize(width, height);
 #endif
 }
 
 void SetWindowMinSize(int width, int height) {
 #ifndef SIMPLEUI_MOBILE
-    if (g.window) SDL_SetWindowMinimumSize(g.window, width, height);
+    if (GetCurrentCoreContext()->window) SDL_SetWindowMinimumSize(GetCurrentCoreContext()->window, width, height);
 #endif
 }
 
 void SetWindowIcon(const Image& icon) {
 #ifndef SIMPLEUI_MOBILE
-    if (!g.window or !icon.data or icon.width <= 0 or icon.height <= 0) return;
+    if (!GetCurrentCoreContext()->window or !icon.data or icon.width <= 0 or icon.height <= 0) return;
 	SDL_Surface* surf = SDL_CreateSurfaceFrom(
 		icon.width,
 		icon.height,
@@ -1309,85 +1390,94 @@ void SetWindowIcon(const Image& icon) {
 		icon.width * 4
 	);
 	if (!surf) return;
-	SDL_SetWindowIcon(g.window, surf);
+	SDL_SetWindowIcon(GetCurrentCoreContext()->window, surf);
 	SDL_DestroySurface(surf);
 #endif
 }
 
 void SetConfigFlags(unsigned int flags) {
-	g.configFlags = flags;
+	GetCurrentCoreContext()->configFlags = flags;
 }
 
 void DestroyGLResources() {
-	SIMPLEUI_CORE::Context& ctx = SIMPLEUI_CORE::g;
+	#ifndef SIMPLEUI_TEST
+	return;
+	#endif
 
-	SIMPLEUI_CORE::UnloadTexture(ctx.white);
-	if (ctx.vao) {
-		glDeleteVertexArrays(1, &ctx.vao);
-		ctx.vao = 0;
+	SIMPLEUI_CORE::UnloadTexture(GetCurrentCoreContext()->white);
+	if (GetCurrentCoreContext()->vao) {
+		glDeleteVertexArrays(1, &GetCurrentCoreContext()->vao);
+		GetCurrentCoreContext()->vao = 0;
 	}
-	if (ctx.vbo) {
-		glDeleteBuffers(1, &ctx.vbo);
-		ctx.vbo = 0;
+	if (GetCurrentCoreContext()->vbo) {
+		glDeleteBuffers(1, &GetCurrentCoreContext()->vbo);
+		GetCurrentCoreContext()->vbo = 0;
 	}
 }
 
 void CloseWindow() {
-	if (g.activeCursor) {
-		SDL_DestroyCursor(g.activeCursor);
-		g.activeCursor = nullptr;
-		g.currentCursorId = -1;
+	if (GetCurrentCoreContext()->activeCursor) {
+		SDL_DestroyCursor(GetCurrentCoreContext()->activeCursor);
+		GetCurrentCoreContext()->activeCursor = nullptr;
+		GetCurrentCoreContext()->currentCursorId = -1;
 	}
 
 	DestroyGLResources();
 
-	if (g.ownsWindow) {
-		if (g.glContext) {
-			SDL_GL_DestroyContext(g.glContext);
-			g.glContext = nullptr;
+	if (GetCurrentCoreContext()->ownsWindow) {
+		if (GetCurrentCoreContext()->glContext) {
+			SDL_GL_DestroyContext(GetCurrentCoreContext()->glContext);
+			GetCurrentCoreContext()->glContext = nullptr;
 		}
-		if (g.window) {
-			SDL_StopTextInput(g.window);
-			SDL_DestroyWindow(g.window);
-			g.window = nullptr;
+		if (GetCurrentCoreContext()->window) {
+			SDL_StopTextInput(GetCurrentCoreContext()->window);
+			{
+				std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+				_windowOwners.erase(SDL_GetWindowID(GetCurrentCoreContext()->window));
+			}
+			SDL_DestroyWindow(GetCurrentCoreContext()->window);
+			GetCurrentCoreContext()->window = nullptr;
 		}
-		SDL_Quit();
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
 	} else {
-		g.window = nullptr;
-		g.glContext = nullptr;
+		GetCurrentCoreContext()->window = nullptr;
+		GetCurrentCoreContext()->glContext = nullptr;
 	}
 
-	g.windowReady = false;
-	g.shouldClose = false;
+	GetCurrentCoreContext()->windowReady = false;
+	GetCurrentCoreContext()->shouldClose = false;
 }
 
 void StartTextInput(Rectangle inputArea) {
-	if (!g.window) return;
+	if (!GetCurrentCoreContext()->window) return;
 	if (inputArea.width > 0 and inputArea.height > 0) {
 		SDL_Rect r = { (int)inputArea.x, (int)inputArea.y, (int)inputArea.width, (int)inputArea.height };
-		SDL_SetTextInputArea(g.window, &r, 0);
+		SDL_SetTextInputArea(GetCurrentCoreContext()->window, &r, 0);
 	}
-	SDL_StartTextInput(g.window);
+	SDL_StartTextInput(GetCurrentCoreContext()->window);
 }
 
 void StopTextInput() {
-	if (!g.window) return;
-	SDL_StopTextInput(g.window);
+	if (!GetCurrentCoreContext()->window) return;
+	SDL_StopTextInput(GetCurrentCoreContext()->window);
 }
 
 bool IsScreenKeyboardShown() {
-	return g.window and SDL_ScreenKeyboardShown(g.window);
+	return GetCurrentCoreContext()->window and SDL_ScreenKeyboardShown(GetCurrentCoreContext()->window);
 }
 
+static std::mutex _windowInitMutex;
+
 void InitWindow(int width, int height, const std::string& name) {
-    g.ownsWindow = true;
+	std::lock_guard<std::mutex> lk(_windowInitMutex);
+    GetCurrentCoreContext()->ownsWindow = true;
 
 	#ifdef SIMPLEUI_MOBILE
 		SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 		SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 	#endif
 
-	if (!SDL_Init(SDL_INIT_VIDEO)) {
+	if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
 		std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
 		return;
 	}
@@ -1404,21 +1494,21 @@ void InitWindow(int width, int height, const std::string& name) {
 	
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-	if (g.configFlags & FLAG_MSAA_4X_HINT) {
+	if (GetCurrentCoreContext()->configFlags & FLAG_MSAA_4X_HINT) {
 		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
 		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
 	}
 
 	SDL_WindowFlags winFlags = SDL_WINDOW_OPENGL;
-	if (g.configFlags & FLAG_FULLSCREEN_MODE)    winFlags |= SDL_WINDOW_FULLSCREEN;
-	if (g.configFlags & FLAG_WINDOW_RESIZABLE)   winFlags |= SDL_WINDOW_RESIZABLE;
-	if (g.configFlags & FLAG_WINDOW_UNDECORATED) winFlags |= SDL_WINDOW_BORDERLESS;
-	if (g.configFlags & FLAG_WINDOW_HIDDEN)      winFlags |= SDL_WINDOW_HIDDEN;
-	if (g.configFlags & FLAG_WINDOW_MINIMIZED)   winFlags |= SDL_WINDOW_MINIMIZED;
-	if (g.configFlags & FLAG_WINDOW_MAXIMIZED)   winFlags |= SDL_WINDOW_MAXIMIZED;
-	if (g.configFlags & FLAG_WINDOW_TOPMOST)     winFlags |= SDL_WINDOW_ALWAYS_ON_TOP;
-	if (g.configFlags & FLAG_WINDOW_TRANSPARENT) winFlags |= SDL_WINDOW_TRANSPARENT;
-	if (g.configFlags & FLAG_WINDOW_HIGHDPI)     winFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	if (GetCurrentCoreContext()->configFlags & FLAG_FULLSCREEN_MODE)    winFlags |= SDL_WINDOW_FULLSCREEN;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_RESIZABLE)   winFlags |= SDL_WINDOW_RESIZABLE;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_UNDECORATED) winFlags |= SDL_WINDOW_BORDERLESS;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_HIDDEN)      winFlags |= SDL_WINDOW_HIDDEN;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_MINIMIZED)   winFlags |= SDL_WINDOW_MINIMIZED;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_MAXIMIZED)   winFlags |= SDL_WINDOW_MAXIMIZED;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_TOPMOST)     winFlags |= SDL_WINDOW_ALWAYS_ON_TOP;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_TRANSPARENT) winFlags |= SDL_WINDOW_TRANSPARENT;
+	if (GetCurrentCoreContext()->configFlags & FLAG_WINDOW_HIGHDPI)     winFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
 
     #ifdef SIMPLEUI_MOBILE
         SDL_DisplayID display = SDL_GetPrimaryDisplay();
@@ -1430,31 +1520,42 @@ void InitWindow(int width, int height, const std::string& name) {
         winFlags |= SDL_WINDOW_RESIZABLE;
     #endif
 
-    g.window = SDL_CreateWindow(name.c_str(), width, height, winFlags);
+    GetCurrentCoreContext()->window = SDL_CreateWindow(name.c_str(), width, height, winFlags);
 
-    int actualW = 0, actualH = 0;
-    SDL_GetWindowSize(g.window, &actualW, &actualH);
-    if (actualW > 0 and actualH > 0) {
-        g.winW = actualW;
-        g.winH = actualH;
-    }
-	if (!g.window) {
+	if (!GetCurrentCoreContext()->window) {
 		std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
-		SDL_Quit();
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
 		return;
 	}
 
-	g.glContext = SDL_GL_CreateContext(g.window);
-	if (!g.glContext) {
+	{
+		std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+		_windowOwners[SDL_GetWindowID(GetCurrentCoreContext()->window)] = GetCurrentCoreContext();
+	}
+	
+	int actualW = 0, actualH = 0;
+
+    SDL_GetWindowSize(GetCurrentCoreContext()->window, &actualW, &actualH);
+    if (actualW > 0 and actualH > 0) {
+        GetCurrentCoreContext()->winW = actualW;
+        GetCurrentCoreContext()->winH = actualH;
+    }
+
+	GetCurrentCoreContext()->glContext = SDL_GL_CreateContext(GetCurrentCoreContext()->window);
+	if (!GetCurrentCoreContext()->glContext) {
 		std::fprintf(stderr, "SDL_GL_CreateContext failed: %s\n", SDL_GetError());
-		SDL_DestroyWindow(g.window);
-		g.window = nullptr;
-		SDL_Quit();
+		{
+			std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+			_windowOwners.erase(SDL_GetWindowID(GetCurrentCoreContext()->window));
+		}
+		SDL_DestroyWindow(GetCurrentCoreContext()->window);
+		GetCurrentCoreContext()->window = nullptr;
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
 		return;
 	}
 
-	SDL_GL_MakeCurrent(g.window, g.glContext);
-	SDL_GL_SetSwapInterval((g.configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
+	SDL_GL_MakeCurrent(GetCurrentCoreContext()->window, GetCurrentCoreContext()->glContext);
+	SDL_GL_SetSwapInterval((GetCurrentCoreContext()->configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
 
 	if (!SUI_GLAD_LOAD((GLADloadfunc)SDL_GL_GetProcAddress)) {
 		std::fprintf(stderr, "gladLoadGL failed\n");
@@ -1465,7 +1566,7 @@ void InitWindow(int width, int height, const std::string& name) {
 	std::cout << glGetString(GL_VERSION) << std::endl;
 
 	#ifndef GLES30
-		if (g.configFlags & FLAG_MSAA_4X_HINT) {
+		if (GetCurrentCoreContext()->configFlags & FLAG_MSAA_4X_HINT) {
 			glEnable(GL_MULTISAMPLE);
 		}
 	#endif
@@ -1476,44 +1577,44 @@ void InitWindow(int width, int height, const std::string& name) {
 	}
 	CoreResize(width, height);
 
-	SDL_StartTextInput(g.window);
-	g.cursorOnWindow = (SDL_GetWindowFlags(g.window) & SDL_WINDOW_MOUSE_FOCUS) != 0;
-	g.lastFrameTimeNS = SDL_GetTicksNS();
-	g.frameTime = 0.0f;
-	g.shouldClose = false;
-	g.windowReady = true;
+	SDL_StartTextInput(GetCurrentCoreContext()->window);
+	GetCurrentCoreContext()->cursorOnWindow = (SDL_GetWindowFlags(GetCurrentCoreContext()->window) & SDL_WINDOW_MOUSE_FOCUS) != 0;
+	GetCurrentCoreContext()->lastFrameTimeNS = SDL_GetTicksNS();
+	GetCurrentCoreContext()->frameTime = 0.0f;
+	GetCurrentCoreContext()->shouldClose = false;
+	GetCurrentCoreContext()->windowReady = true;
 }
 
 void restoreGPUcontext() {
-	g.white = {};
-	g.vao = 0;
-	g.vbo = 0;
-	g.userProgram = 0;
-	g.lastGLError = GL_NO_ERROR;
+	GetCurrentCoreContext()->white = {};
+	GetCurrentCoreContext()->vao = 0;
+	GetCurrentCoreContext()->vbo = 0;
+	GetCurrentCoreContext()->userProgram = 0;
+	GetCurrentCoreContext()->lastGLError = GL_NO_ERROR;
 
-	if (!g.window) return;
+	if (!GetCurrentCoreContext()->window) return;
 
-	std::fprintf(stdout, "restoreGPUcontext: context restore started: %s\n");
+	std::fprintf(stdout, "restoreGPUcontext: context restore started\n");
 
-	if (g.ownsWindow) {
-		if (g.glContext) {
-			SDL_GL_DestroyContext(g.glContext);
-			g.glContext = nullptr;
+	if (GetCurrentCoreContext()->ownsWindow) {
+		if (GetCurrentCoreContext()->glContext) {
+			SDL_GL_DestroyContext(GetCurrentCoreContext()->glContext);
+			GetCurrentCoreContext()->glContext = nullptr;
 		}
 
-		g.glContext = SDL_GL_CreateContext(g.window);
-		if (!g.glContext) {
+		GetCurrentCoreContext()->glContext = SDL_GL_CreateContext(GetCurrentCoreContext()->window);
+		if (!GetCurrentCoreContext()->glContext) {
 			std::fprintf(stderr, "restoreGPUcontext: SDL_GL_CreateContext failed: %s\n", SDL_GetError());
 			return;
 		}
-		if (!SDL_GL_MakeCurrent(g.window, g.glContext)) {
+		if (!SDL_GL_MakeCurrent(GetCurrentCoreContext()->window, GetCurrentCoreContext()->glContext)) {
 			std::fprintf(stderr, "restoreGPUcontext: SDL_GL_MakeCurrent failed: %s\n", SDL_GetError());
 			return;
 		}
-		SDL_GL_SetSwapInterval((g.configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
+		SDL_GL_SetSwapInterval((GetCurrentCoreContext()->configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
 	} else {
-		g.glContext = SDL_GL_GetCurrentContext();
-		if (!g.glContext) return;
+		GetCurrentCoreContext()->glContext = SDL_GL_GetCurrentContext();
+		if (!GetCurrentCoreContext()->glContext) return;
 	}
 
 	if (!SUI_GLAD_LOAD((GLADloadfunc)SDL_GL_GetProcAddress)) {
@@ -1522,33 +1623,33 @@ void restoreGPUcontext() {
 	}
 
 	int w = 0, h = 0;
-	SDL_GetWindowSize(g.window, &w, &h);
+	SDL_GetWindowSize(GetCurrentCoreContext()->window, &w, &h);
 	if (w <= 0 or h <= 0) {
-		w = g.winW;
-		h = g.winH;
+		w = GetCurrentCoreContext()->winW;
+		h = GetCurrentCoreContext()->winH;
 	}
 
 	if (!InitCore(w, h)) return;
 	CoreResize(w, h);
 
-	g.lastFrameTimeNS = SDL_GetTicksNS();
-	g.frameTime = 0.0f;
+	GetCurrentCoreContext()->lastFrameTimeNS = SDL_GetTicksNS();
+	GetCurrentCoreContext()->frameTime = 0.0f;
 }
 
 bool WindowShouldClose() {
-	return g.shouldClose or !g.window;
+	return GetCurrentCoreContext()->shouldClose or !GetCurrentCoreContext()->window;
 }
 
 float GetFrameTime() {
-	return g.frameTime;
+	return GetCurrentCoreContext()->frameTime;
 }
 
 void SetTargetFPS(int q) {
-	g.targetFPS = q > 0 ? q : 0;
+	GetCurrentCoreContext()->targetFPS = q > 0 ? q : 0;
 }
 
 int GetCurrentMonitor() {
-	if (g.window) return (int)SDL_GetDisplayForWindow(g.window);
+	if (GetCurrentCoreContext()->window) return (int)SDL_GetDisplayForWindow(GetCurrentCoreContext()->window);
 	return (int)SDL_GetPrimaryDisplay();
 }
 
@@ -1561,12 +1662,12 @@ int GetMonitorRefreshRate(int monitor) {
 const char* GetClipboardText() {
 	char* raw = SDL_GetClipboardText();
 	if (!raw) {
-		g.clipboard.clear();
+		GetCurrentCoreContext()->clipboard.clear();
 		return "";
 	}
-	g.clipboard = raw;
+	GetCurrentCoreContext()->clipboard = raw;
 	SDL_free(raw);
-	return g.clipboard.c_str();
+	return GetCurrentCoreContext()->clipboard.c_str();
 }
 
 }

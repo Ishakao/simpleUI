@@ -4,10 +4,13 @@ using SIMPLEUI_CORE::Color;
 using SIMPLEUI_CORE::Vector2;
 
 int main() {
-    SIMPLEUI_CONTEXT::ChangeWindowColor(Color{ 16, 18, 22, 255 });
-    SIMPLEUI_CONTEXT::SetMinimalWindowSize(900, 540);
-    SIMPLEUI_CONTEXT::ALLOW_FPS = true;
-    SIMPLEUI_CONTEXT::ALLOW_DEBUG = true;
+    int context = CreateSimpleUIContext();
+    SetSimpleUIContext(context);
+
+    GetCurrentContext()->ChangeWindowColor(Color{ 16, 18, 22, 255 });
+    GetCurrentContext()->SetMinimalWindowSize(900, 540);
+    GetCurrentContext()->ALLOW_FPS = true;
+    GetCurrentContext()->ALLOW_DEBUG = true;
 
     Instance* root = GetRoot();
 
@@ -144,7 +147,7 @@ int main() {
     constexpr size_t maxPoints = 48;
 
     graph->AddEvent(TICK, [&phase, &accum, seqA, seqB](Instance* self) {
-        accum += SIMPLEUI_CONTEXT::DeltaTime;
+        accum += GetCurrentContext()->DeltaTime;
         if (accum < 0.05f) return;
         accum = 0.0f;
         phase += 0.22f;
@@ -165,5 +168,6 @@ int main() {
     });
 
     StartNewWindow(root, WindowData{ 1180, 680, 0 }, "simpleUI - ScrollFrame & GraphBuilder");
+    DeleteSimpleUIContext(context);
     return 0;
 }

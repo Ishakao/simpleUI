@@ -2557,7 +2557,7 @@ void FlushRectanglesBatch() {
 	if (v.empty()) return;
 
 	#ifdef SIMPLEUI_MOBILE
-		if (SIMPLEUI_CORE::g.inBackground) {
+		if (SIMPLEUI_CORE::GetCurrentCoreContext()->inBackground) {
 			v.clear();
 			return;
 		}
@@ -2621,7 +2621,7 @@ void FlushRectanglesBatch() {
 
 	glBindVertexArray(0);
 #else
-	glUniformMatrix4fv(GetCurrentContext()->mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::g.mvp);
+	glUniformMatrix4fv(GetCurrentContext()->mvpLoc, 1, GL_FALSE, SIMPLEUI_CORE::GetCurrentCoreContext()->mvp);
 	if (GetCurrentContext()->diffuseLoc >= 0) glUniform4f(GetCurrentContext()->diffuseLoc, 1.0f, 1.0f, 1.0f, 1.0f);
 
 	glActiveTexture(GL_TEXTURE0);
@@ -5713,13 +5713,13 @@ void DrawFrame(Instance* StartInstance) {
     };
 
     #ifdef SIMPLEUI_MOBILE
-        if (SIMPLEUI_CORE::g.inBackground) {
-            if (SIMPLEUI_CORE::g.ownsWindow) SIMPLEUI_CORE::EndDrawing();
+        if (SIMPLEUI_CORE::GetCurrentCoreContext()->inBackground) {
+            if (SIMPLEUI_CORE::GetCurrentCoreContext()->ownsWindow) SIMPLEUI_CORE::EndDrawing();
             return;
         }
 
-        if (SIMPLEUI_CORE::g.needsGpuReload and SDL_GL_GetCurrentContext()) {
-            SIMPLEUI_CORE::g.needsGpuReload = false;
+        if (SIMPLEUI_CORE::GetCurrentCoreContext()->needsGpuReload and SDL_GL_GetCurrentContext()) {
+            SIMPLEUI_CORE::GetCurrentCoreContext()->needsGpuReload = false;
 			
             GetCurrentContext()->rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
             GetCurrentContext()->currentCustomShader = -1;
@@ -5745,7 +5745,7 @@ void DrawFrame(Instance* StartInstance) {
                 grad->needUpdate = true;
             }
 
-            for (FT_TextManagement::FT_Font& font : FT_TextManagement::Fonts) {
+            for (FT_TextManagement::FT_Font& font : GetCurrentContext()->Fonts) {
                 font.glyphs_.clear();
                 font.lineCache.clear();
                 font.bigLayouts.clear();
@@ -5755,7 +5755,7 @@ void DrawFrame(Instance* StartInstance) {
 			GetCurrentContext()->GlyphAtlas = nullptr;
 
             for (auto& [str, pair] : GetCurrentContext()->loadedImages) {
-                pair.second = LoadTextureOnAtlas(pair.first);
+                pair.second = LoadTextureOnAtlas(pair.first, true);
             }
 
             GPUdeadRec(StartInstance);

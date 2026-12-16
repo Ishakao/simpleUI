@@ -1,52 +1,54 @@
-<h1>simpleUI</h1>
+# simpleUI
 
 <p>
     <a href="https://github.com/Ishakao/simpleUI"><img src="https://img.shields.io/badge/version-1.0.1-blue.svg" alt="Version"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg" alt="Platform">
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-lightgrey.svg" alt="Platform">
     <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License">
 </p>
 
-
-<p>A lightweight, high-performance, hardware-accelerated C++ user interface library built on top of OpenGL and glad for Windows and Linux systems. It features a complete hierarchical object tree, optimized text rendering, runtime texture atlases, an advanced event system, and a GPU-instanced batcher.</p>
+A lightweight, high-performance, hardware-accelerated C++ user interface library built on top of OpenGL and glad for Windows and Linux systems. It features a complete hierarchical object tree, optimized text rendering, runtime texture atlases, an advanced event system, and a GPU-instanced batcher.
 
 <div align="center">
-    <h6><i>Both scenes below are rendered natively in simpleUI</i></h6>
-    <img src="https://github.com/user-attachments/assets/fc3a2650-113c-4b1c-be79-a1792416dc3d" alt="simpleUI preview" width="750" />
+    <sub><i>Both scenes below are rendered natively in simpleUI</i></sub>
+    <br><br>
+    <img src="https://github.com/user-attachments/assets/fc3a2650-113c-4b1c-be79-a1792416dc3d" alt="simpleUI preview" width="750">
     <br><br>
     <img src="https://github.com/user-attachments/assets/da4fdeb0-603a-421c-8b16-c8b8a68ca5e1" alt="simpleUI preview" width="750">
 </div>
 
-<h2>Features</h2>
-<ul>
-    <li><strong>Hierarchical Object Tree:</strong> Complete parent-child instance management structure (<code>Instance</code> and <code>Object2D</code>).</li>
-    <li><strong>Z-Index &amp; Layer Management:</strong> Strict control over rendering order and input handling priority.</li>
-    <li><strong>Optimization:</strong> This library contains a huge number of optimizations, and even a large project can produce thousands of FPS.</li>
-    <li><strong>Efficient Event System:</strong> Optimized detection and spatial filtering for interactive elements under the cursor.</li>
-    <li><strong>Animations (including a lot of math functions), Changed Signals and Tasks.</li>
-	<li><strong>Gradients with almost unlimited keyframes quantity.</li>
-	<li><strong>Multicontextuality and embedded mode.</li>
-	<li><strong>GL ES 3.0 support, android support</li>
-</ul>
+## Features
 
-<h2>Dependencies</h2>
-<ul>
-    <li>C++20 compliant compiler or higher</li>
-    <li>stb_image (included header implementation)</li>
-    <li>stb_image_write (included header implementation)</li>
-    <li>stb_rect_pack (included header implementation)</li>
-	<li>glad + SDL</li>
-    <li>FreeType</li>
-    <li>HarfBuzz</li>
-    <li>utf8proc</li>
-</ul>
-<h3>All dependencies will be downloaded and builded in your envieronment (check CMakeLists.txt and cmake/deps/CMakeLists.txt)</h3>
+- **Hierarchical Object Tree:** complete parent-child instance management structure (`Instance` and `Object2D`).
+- **Z-Index & Layer Management:** strict control over rendering order and input handling priority.
+- **Optimization:** a huge number of optimizations, even a large project can produce thousands of FPS.
+- **Efficient Event System:** optimized detection and spatial filtering for interactive elements under the cursor.
+- **Animations, Changed Signals and Tasks:** animations include a lot of math functions.
+- **Gradients:** almost unlimited keyframes quantity. Animate capability
+- **Multicontextuality and embedded mode.**
+- **GL ES 3.0 and Android support.**
 
-<h2>Quick Start</h2>
-<p><code>simpleUI</code> is very simple to use. Include the "simpleUI.h" header file in your project to start using it.</p>
-<p>Check examples/ folder to run and test common UI scenes<p>
-<p>Example of Hello World with bounce animations and TextBox:</p>
+## Dependencies
 
-```
+- C++20 compliant compiler or higher
+- stb_image (included header implementation)
+- stb_image_write (included header implementation)
+- stb_rect_pack (included header implementation)
+- glad + SDL
+- FreeType
+- HarfBuzz
+- utf8proc
+
+> All dependencies are downloaded and built automatically in your environment (see `CMakeLists.txt` and `cmake/deps/CMakeLists.txt`).
+
+## Quick Start
+
+`simpleUI` is very simple to use. Include the `simpleUI.h` header file in your project to start using it.
+
+Check the `examples/` folder to run and test common UI scenes.
+
+Example of Hello World with bounce animations and TextBox:
+
+```cpp
 #include <simpleUI.h>
 
 int main() {
@@ -69,7 +71,7 @@ int main() {
 	Tryf1f2->Position = { 0.5, 0 };
 	Tryf1f2->SizeOffset = { 500, 0 };
 	Tryf1f2->Size.y = 0.07;
-	Tryf1f2->Text = " Try F1 and F2 binds "; 
+	Tryf1f2->Text = " Try F1 and F2 binds ";
 	Tryf1f2->TextColor = { 224, 244, 244, 255 };
 	Tryf1f2->TextTransparency = 0.7;
 	Tryf1f2->BackgroundTransparency = 1;
@@ -79,7 +81,7 @@ int main() {
 	Hello->Position = { 0.5, 0.5 };
 	Hello->PositionOffset = { -200, 0 };
 	Hello->SizeOffset = { 340, 80 };
-	Hello->Text = " Hello "; 
+	Hello->Text = " Hello ";
 	Hello->Roundness = 0.2;
 	Hello->Active = true;
 	Hello->BorderThickness = 3;
@@ -96,7 +98,7 @@ int main() {
 		Animate::SafeAnimation::Create(Hello, &Hello->Roundness, 0.4, 0.2, Animate::Bounce, Animate::Out);
 		Animate::SafeAnimation::Create(Hello, &Hello->Rotation, 0.4, 0, Animate::Bounce, Animate::Out);
 	});
-	Hello->AddEvent(MOUSE_CLICK, [Hello](Instance* th) { 
+	Hello->AddEvent(MOUSE_CLICK, [Hello](Instance* th) {
 		for (int i = 0; i < 5; i++) {
 			// Tasks::Task, task which will call lambda function on timer end. Can be canceled while timer > 0
 			Tasks::Task::Create(0.1 * i, [Hello, i]() {
@@ -123,7 +125,7 @@ int main() {
 	World->BorderColor = { 0, 102, 102, 255 };
 	World->AddEvent(MOUSE_ENTER, [World](Instance* th) {
 		// SafeAnimation linked to object World. This animation will be deleted when World deletes
-		Animate::SafeAnimation::Create(World, &World->SizeOffset, 0.4, SpecialVector2{ 400, 100 }, Animate::Bounce, Animate::Out); 
+		Animate::SafeAnimation::Create(World, &World->SizeOffset, 0.4, SpecialVector2{ 400, 100 }, Animate::Bounce, Animate::Out);
 		Animate::SafeAnimation::Create(World, &World->Rotation, 0.4, -10, Animate::Bounce, Animate::Out);
 	});
 	World->AddEvent(MOUSE_LEAVE, [World](Instance* th) {
@@ -144,22 +146,26 @@ int main() {
 }
 ```
 
-<h2>Architecture Overview</h2>
+## Architecture Overview
 
-<h3>Primary Classes</h3>
-<ul>
-    <li><strong><code>Instance</code></strong>: The base class responsible for managing the hierarchical tree structure and node relationships.</li>
-    <li><strong><code>Object2D</code></strong>: Inherits from <code>Instance</code>. Represents interactive UI elements containing spatial attributes, visibility toggles, and Z-index values.</li>
-    <li><strong><code>TextLabel</code></strong>: Inherits from <code>Object2D</code>. Can show UTF-8 text with a lot of features.</li>
-    <li><strong><code>TextBox</code></strong>: Inherits from <code>Object2D</code>. Can receive input from user. Also have a lot of features.</li>
-    <li><strong><code>ScrollFrame</code></strong>: Inherits from <code>Object2D</code>. Represents canvas with different directions.</li>
-    <li><strong><code>ImageLabel</code></strong>: Inherits from <code>Object2D</code>. Represents object that can show images.</li>
-    <li><strong><code>TextureLabel</code></strong>: Inherits from <code>Object2D</code>. Represents object that can show textures.</li>
-</ul>
-<h3>Additional classes from SUIextension.h</h3>
-<ul>
-    <li><strong><code>GraphBuilder</code></strong>: Graphs builder with linear and columnar styles.</li>
-    <li><strong><code>ToggleSwitcher</code></strong>: Simple toggle button with roundness, borders and animations.</li>
-    <li><strong><code>CheckBox</code></strong>: CheckBox/MultiBox object with toggle animations and left-right anchors.</li>
-</ul>
-<h4>Every object has a huge amount of customization which allow you to make the interface interesting and individual</h4>
+### Primary Classes
+
+| Class | Inherits | Description |
+| --- | --- | --- |
+| `Instance` | — | Base class responsible for managing the hierarchical tree structure and node relationships. |
+| `Object2D` | `Instance` | Interactive UI element with spatial attributes, visibility toggles and Z-index values. |
+| `TextLabel` | `Object2D` | Shows UTF-8 text with a lot of features. |
+| `TextBox` | `Object2D` | Receives input from the user. Also has a lot of features. |
+| `ScrollFrame` | `Object2D` | Canvas with different scroll directions. |
+| `ImageLabel` | `Object2D` | Shows images. |
+| `TextureLabel` | `Object2D` | Shows textures. |
+
+### Additional Classes from `SUIextension.h`
+
+| Class | Description |
+| --- | --- |
+| `GraphBuilder` | Graph builder with linear and columnar styles. |
+| `ToggleSwitcher` | Simple toggle button with roundness, borders and animations. |
+| `CheckBox` | CheckBox/MultiBox object with toggle animations and left-right anchors. |
+
+Every object has a huge amount of customization, which allows you to make the interface interesting and individual.

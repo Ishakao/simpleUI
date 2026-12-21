@@ -9,13 +9,7 @@
 // simpleUI interfaces are based on a hierarchical structure of objects for convinient objects management		//	
 //																												//
 // Change Logs:																								    //
-// Added deletion cooldown for atlases (don't deletes instantly, waits for 3 seconds before deleting)   		//
-// Atlas free space reusing (when some texture unloads from atlas the free space from texture will be reused)   //
-// Contexts support:																							//
-// 	 - CreateSimpleUIContext() -> int																			//
-// 	 - GetCurrentContext() -> SIMPLEUI_CONTEXT*																	//
-// 	 - SetSimpleUIContext(int) - set current context (like after creating a new context)						//
-// 	 - DeleteSimpleUIContext(int) - last context management function											//
+// Scene rendering management (context->SetWindowRenderCondition())												//
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
@@ -38,7 +32,6 @@ Use these cmake options to manage project behaviour:
 // Text Alignment											//
 // Additional keybinds for TextBox (like Ctrl+A)			//
 // Safe object handlers 									//
-// SDL_WaitEvent for static scene					        //
 // Fast interface creating system (like fluent-interface)   //
 // IME for TextBox									    	//
 // Complete documentation about library (pdf + website)		//
@@ -256,6 +249,11 @@ enum ImageOverlayFormat {
 	IMAGE_STRETCH = 0,  // STRETCH ON FULL SIZE
 	IMAGE_FIT, 			// FIT WITH ASPECT SAVING
 	IMAGE_CROP, 		// CUT EXCESS 
+};
+
+enum WaitEventCondition {
+	SKIP_NOT_VISIBLE = 0,
+	SKIP_UNFOCUSED
 };
 
 struct TexturedTextLabelData {
@@ -673,6 +671,11 @@ struct RectInstance {
 };
 
 struct SIMPLEUI_CONTEXT {
+	friend void SetSimpleUIContext(int);
+private:
+	int CoreContextID = 0;
+public:
+	
 	SIMPLEUI_CONTEXT() {
     	CoreContextID = SIMPLEUI_CORE::CreateCoreContext();
 	}
@@ -681,7 +684,6 @@ struct SIMPLEUI_CONTEXT {
     	SIMPLEUI_CORE::DeleteCoreContext(CoreContextID);
 	}
 
-	int CoreContextID = 0;
 	Instance* root = nullptr;
 
 	float DeltaTime = 0;
@@ -719,6 +721,7 @@ struct SIMPLEUI_CONTEXT {
 	SIMPLEUI_CORE::Vector2 previousWinSize = { -1, -1 };
 	SIMPLEUI_CORE::Vector2 windowMinimalSize = { 0,0 };
 	SIMPLEUI_CORE::Vector2 changeWindowSize = { 0,0 };
+	WaitEventCondition rcondition = WaitEventCondition::SKIP_NOT_VISIBLE;
 	bool mouseOnWindow;
 	static constexpr const char* BASIC_FONT_NAME = "InterRegular";
 	static constexpr const char* DEBUG_MENU_FONT_NAME = "RobotoMono";
@@ -789,6 +792,7 @@ struct SIMPLEUI_CONTEXT {
 	void SetWindowPosition(int newX, int newY);
 	void SetMinimalWindowSize(int newX, int newY);
 	void ChangeWindowColor(SIMPLEUI_CORE::Color c);
+	void SetWindowRenderCondition(WaitEventCondition);
 
 	int gradientsCurrentID = 0;
 	GLuint currentBatchGradientAtlas = 0;
@@ -832,11 +836,11 @@ struct SIMPLEUI_CONTEXT {
 inline std::mutex _contextManagementMutex;
 inline std::atomic<int> _currentIncrementalSimpleUIContextID = 0; 
 inline std::unordered_map<int, SIMPLEUI_CONTEXT*> _simpleUIContexts;
-thread_local inline SIMPLEUI_CONTEXT* _currentSimpleUIContextPointer = nullptr;
-SIMPLEUI_CONTEXT* GetCurrentContext();
-int CreateSimpleUIContext();
-void SetSimpleUIContext(int);
-void DeleteSimpleUIContext(int);
+thread_local inline SIMPLEUI_CONTEXT* _currentSimpleUIContextPointer = nullptr; // thread_local pointer to current simpleUI context
+SIMPLEUI_CONTEXT* GetCurrentContext(); // Returns thread_local pointer to context (_currentSimpleUIContextPointer)
+int CreateSimpleUIContext(); // Returns id of context (_simpleUIContexts.find() to get context by id)
+void SetSimpleUIContext(int); // Sets thread_local context pointer (_currentSimpleUIContextPointer)
+void DeleteSimpleUIContext(int); // Deleting context and sets _currentSimpleUIContextPointer to nullptr if _currentSimpleUIContextPointer is current context
 
 namespace SIMPLEUI_GRAPHICS_WRAPS {
 	void DrawTextEx(FT_TextManagement::FT_Font& font, const char* text, 

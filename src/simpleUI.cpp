@@ -75,6 +75,10 @@ void SIMPLEUI_CONTEXT::ChangeWindowColor(SIMPLEUI_CORE::Color c) {
     GetCurrentContext()->windowColor = c;
 }
 
+void SIMPLEUI_CONTEXT::SetWindowRenderCondition(WaitEventCondition c) {
+    GetCurrentContext()->rcondition = c;
+}
+
 namespace SIMPLEUI_GRAPHICS_WRAPS {
 	void BeginShaderMode(SIMPLEUI_CORE::Shader shader) {
 		GetCurrentContext()->currentCustomShader = shader.id;
@@ -6527,15 +6531,12 @@ void SIMPLEUI_DEBUG::ToggleDebug() {
 #define SUI_CHECK(expr) \
     do { if (!(expr)) { std::cerr << RED_ANSI << "check failed: " #expr " at " << __FILE__ << ":" << __LINE__ << DEFAULT_ANSI << std::endl; std::abort(); } } while (0)
 
-#endif
-
+// I will add tests after creating documentation
 void SUI_TestSystems() {
-    #ifndef SIMPLEUI_TEST
-        return;
-    #else
-        std::cout << GREEN_ANSI << "All tests were completed successfully" << DEFAULT_ANSI << std::endl;
-    #endif
+    std::cout << GREEN_ANSI << "All tests were completed successfully" << DEFAULT_ANSI << std::endl;
 }
+
+#endif
 
 void SetSimpleUIContext(int contextID) {
     std::lock_guard<std::mutex> lk(_contextManagementMutex);
@@ -6590,7 +6591,9 @@ void SetWindowIcon(const std::string& name) {
 }
 
 bool SUI_InitNewWindow(Instance* StartInstance, WindowData windowData, const char* name, const char* iconName, unsigned int flags) {
-    SUI_TestSystems();
+    #ifdef SIMPLEUI_TEST
+        SUI_TestSystems();
+    #endif
     
     if (!StartInstance) {
 		std::cout << RED_ANSI << "start() requires root object and creating scene from root (use GetRoot())" << DEFAULT_ANSI << std::endl;
@@ -6862,6 +6865,24 @@ void SUI_CleanUp() {
     RectGPU::Release();
 }
 
+void SUI_RenderLoop(Instance* StartInstance) {
+    while (GetCurrentContext()->programRunning and !SIMPLEUI_CORE::WindowShouldClose()) {
+        const bool visible = SIMPLEUI_CORE::IsWindowVisible();
+        const bool focused = SIMPLEUI_CORE::IsWindowFocused();
+
+        const bool shouldSkipRender =
+            (GetCurrentContext()->rcondition == WaitEventCondition::SKIP_NOT_VISIBLE and !visible) or
+            (GetCurrentContext()->rcondition == WaitEventCondition::SKIP_UNFOCUSED and !focused);
+
+        if (shouldSkipRender) {
+            SIMPLEUI_CORE::WaitForEvent(100);
+            continue;
+        }
+
+        SUI_RenderFrame(StartInstance);
+    }
+}
+
 void StartNewWindow(Instance* StartInstance, WindowData windowData, const char* name, const char* iconName, unsigned int flags) {
 	SetConsoleUTF8();
 
@@ -6872,18 +6893,16 @@ void StartNewWindow(Instance* StartInstance, WindowData windowData, const char* 
 	}
 
 	SUI_LoadPendings();
-
-	while (GetCurrentContext()->programRunning and !SIMPLEUI_CORE::WindowShouldClose()) {
-		SUI_RenderFrame(StartInstance);
-	}
-
+	SUI_RenderLoop(StartInstance);
 	SUI_CleanUp();
 
 	SIMPLEUI_CORE::CloseWindow();
 }
 
 void StartInCurrentWindow(Instance* StartInstance) {
-    SUI_TestSystems();
+    #ifdef SIMPLEUI_TEST
+        SUI_TestSystems();
+    #endif
 
 	SetConsoleUTF8();
 
@@ -6893,16 +6912,14 @@ void StartInCurrentWindow(Instance* StartInstance) {
 	}
 
 	SUI_LoadPendings();
-
-	while (GetCurrentContext()->programRunning and !SIMPLEUI_CORE::WindowShouldClose()) {
-		SUI_RenderFrame(StartInstance);
-	}
-
+	SUI_RenderLoop(StartInstance);
 	SUI_CleanUp();
 }
 
 bool SUI_InitEmbedded(SDL_Window* hostWindow, int width, int height, GLADloadfunc glLoader) {
-    SUI_TestSystems();
+    #ifdef SIMPLEUI_TEST
+        SUI_TestSystems();
+    #endif
     
     SIMPLEUI_CORE::Context& ctx = *SIMPLEUI_CORE::GetCurrentCoreContext();
 

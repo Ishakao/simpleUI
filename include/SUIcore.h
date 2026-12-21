@@ -553,5 +553,10 @@ void SetTargetFPS(int q);
 int GetCurrentMonitor();
 int GetMonitorRefreshRate(int monitor);
 const char* GetClipboardText();
+bool IsWindowVisible();
+bool IsWindowFocused();
+
+// Makes thread sleep for N milliseconds (basic 50) and wakes up on user event. Returns true if woke up by user input, returns false if woke up after the timer
+bool WaitForEvent(int milliseconds = 50);
 
 }

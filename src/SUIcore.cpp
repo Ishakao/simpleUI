@@ -928,6 +928,7 @@ void PollEvents() {
     Context* self = GetCurrentCoreContext();
 
     SDL_Event e;
+
     while (SDL_PollEvent(&e)) {
         SDL_WindowID wid = EventWindowID(e);
         std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
@@ -1051,7 +1052,6 @@ void ClearBackground(Color c) {
 void EndDrawing() {
 	#ifdef SIMPLEUI_MOBILE
 		if (GetCurrentCoreContext()->inBackground) {
-			SDL_Delay(16);
 			GetCurrentCoreContext()->lastFrameTimeNS = SDL_GetTicksNS();
 			GetCurrentCoreContext()->frameTime = 0.0f;
 			PollEvents();
@@ -1470,6 +1470,7 @@ static std::mutex _windowInitMutex;
 
 void InitWindow(int width, int height, const std::string& name) {
 	std::lock_guard<std::mutex> lk(_windowInitMutex);
+
     GetCurrentCoreContext()->ownsWindow = true;
 
 	#ifdef SIMPLEUI_MOBILE
@@ -1668,6 +1669,49 @@ const char* GetClipboardText() {
 	GetCurrentCoreContext()->clipboard = raw;
 	SDL_free(raw);
 	return GetCurrentCoreContext()->clipboard.c_str();
+}
+
+bool IsWindowVisible() {
+	if (GetCurrentCoreContext() and GetCurrentCoreContext()->window) {
+		SDL_WindowFlags f;
+		f = SDL_GetWindowFlags(GetCurrentCoreContext()->window);
+
+		if (f & SDL_WINDOW_MINIMIZED) return false;
+		if (f & SDL_WINDOW_HIDDEN) return false;
+		if (f & SDL_WINDOW_OCCLUDED) return false;
+	}
+
+	return true;
+}
+
+bool IsWindowFocused() {
+	if (GetCurrentCoreContext() and GetCurrentCoreContext()->window) {
+		SDL_WindowFlags f;
+		f = SDL_GetWindowFlags(GetCurrentCoreContext()->window);
+
+		return f & SDL_WINDOW_INPUT_FOCUS;
+	}
+
+	return false;
+}
+
+bool WaitForEvent(int milliseconds) {
+	if (milliseconds <= 0) milliseconds = INT_MAX;
+
+	SDL_Event e;
+	bool got = SDL_WaitEventTimeout(&e, milliseconds);
+	if (got) {
+		SDL_WindowID wid = EventWindowID(e);
+        std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
+        if (wid == 0) {
+            for (auto& kv : _CoreContexts) if (kv.second->windowReady) PushEvent(kv.second, e);
+        } else {
+            auto it = _windowOwners.find(wid);
+            if (it != _windowOwners.end()) PushEvent(it->second, e);
+        }
+	}
+
+	return got;
 }
 
 }

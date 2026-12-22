@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License">
 </p>
 
-A lightweight, high-performance, hardware-accelerated C++ user interface library built on top of OpenGL and glad for Windows, Linux and Android systems. It features a complete hierarchical object tree, optimized text rendering, runtime texture atlases, an advanced event system, and a GPU-instanced batcher.
+A lightweight, high-performance, hardware-accelerated C++ user interface library built on top of OpenGL 4.6 (+ GL ES 3.0 additionally) and glad for Windows, Linux and Android systems. It features a complete hierarchical object tree, optimized text rendering, runtime texture atlases, an advanced event system, and a GPU-instanced batcher.
 
 <div align="center">
     <sub><i>Both scenes below are rendered natively in simpleUI</i></sub>
@@ -46,103 +46,83 @@ A lightweight, high-performance, hardware-accelerated C++ user interface library
 
 Check the `examples/` folder to run and test common UI scenes.
 
-Example of Hello World with bounce animations and TextBox:
+Example file of few widgets, animations and gradients
 
 ```cpp
 #include <simpleUI.h>
 
+using Palette = std::vector<std::pair<float, SIMPLEUI_CORE::Color>>;
+
+const Palette Aurora = { {0.0f, {99, 102, 241, 255}}, {0.5f, {168, 85, 247, 255}}, {1.0f, {236, 72, 153, 255}} };
+const Palette Ocean  = { {0.0f, {6, 182, 212, 255}},  {0.5f, {59, 130, 246, 255}}, {1.0f, {16, 185, 129, 255}} };
+
+static void Spin(Object2D* obj) {
+	obj->BackgroundGradientRotation = 0;
+	Animate::SafeAnimation* anim = Animate::SafeAnimation::Create(obj, &obj->BackgroundGradientRotation, 6.0f, 360);
+	anim->Completed = [obj]() {
+		Tasks::Task::Create(0.0f, [obj]() { Spin(obj); });
+	};
+}
+
 int main() {
-	int context = CreateSimpleUIContext();
-	SetSimpleUIContext(context);
+	SetSimpleUIContext(CreateSimpleUIContext());
 
-	Instance* Root = GetRoot();
+	Instance* root = GetRoot();
+	int gradient = CreateGradient(Aurora);
 
-	LoadImage("bg_image", "textures/test.jpg"); // add your path to the texture
+	Object2D* background = Object2D::New(root);
+	background->Size = { 1, 1 };
+	background->BackgroundColor = { 15, 15, 23, 255 };
 
-	ImageLabel* Background = ImageLabel::New(Root);
-	Background->Size = { 1,1 };
-	Background->BackgroundColor = { 15, 24, 36, 255 };
-	Background->SetImage("bg_image");
-	Background->Overlay = IMAGE_STRETCH;
-	Background->ImageTransparency = 0.9;
+	Object2D* card = Object2D::New(background);
+	card->AnchorPosition = { 0.5, 0.5 };
+	card->Position = { 0.5, 0.5 };
+	card->SizeOffset = { 460, 280 };
+	card->Roundness = 0.15;
+	card->BackgroundGradientIndex = gradient;
+	Spin(card);
 
-	TextLabel* Tryf1f2 = TextLabel::New(Background);
-	Tryf1f2->AnchorPosition = { 0.5, 0 };
-	Tryf1f2->Position = { 0.5, 0 };
-	Tryf1f2->SizeOffset = { 500, 0 };
-	Tryf1f2->Size.y = 0.07;
-	Tryf1f2->Text = " Try F1 and F2 binds ";
-	Tryf1f2->TextColor = { 224, 244, 244, 255 };
-	Tryf1f2->TextTransparency = 0.7;
-	Tryf1f2->BackgroundTransparency = 1;
+	TextLabel* title = TextLabel::New(card);
+	title->Position = { 0, 0.1 };
+	title->Size = { 1, 0.22 };
+	title->Text = "simpleUI";
+	title->TextColor = { 255, 255, 255, 255 };
+	title->BackgroundTransparency = 1;
 
-	TextLabel* Hello = TextLabel::New(Background);
-	Hello->AnchorPosition = { 0.5, 0.5 };
-	Hello->Position = { 0.5, 0.5 };
-	Hello->PositionOffset = { -200, 0 };
-	Hello->SizeOffset = { 340, 80 };
-	Hello->Text = " Hello ";
-	Hello->Roundness = 0.2;
-	Hello->Active = true;
-	Hello->BorderThickness = 3;
-	Hello->TextColor = { 224, 244, 244, 255 };
-	Hello->BorderColor = { 0, 51, 25, 255 };
-	Hello->BackgroundColor = { 0, 204, 0, 255 };
-	Hello->AddEvent(MOUSE_ENTER, [Hello](Instance* th) {
-		Animate::SafeAnimation::Create(Hello, &Hello->SizeOffset, 0.4, SpecialVector2{ 400, 100 }, Animate::Bounce, Animate::Out);
-		Animate::SafeAnimation::Create(Hello, &Hello->Roundness, 0.4, 1, Animate::Bounce, Animate::Out);
-		Animate::SafeAnimation::Create(Hello, &Hello->Rotation, 0.4, 10, Animate::Bounce, Animate::Out);
+	TextLabel* button = TextLabel::New(card);
+	button->AnchorPosition = { 0.5, 0.5 };
+	button->Position = { 0.5, 0.55 };
+	button->SizeOffset = { 200, 56 };
+	button->Roundness = 0.5;
+	button->BackgroundColor = { 255, 255, 255, 255 };
+	button->TextColor = { 30, 27, 75, 255 };
+	button->Text = "Click me";
+	button->TextSize = 26;
+	button->Active = true;
+
+	button->AddEvent(MOUSE_ENTER, [button](Instance*) {
+		Animate::SafeAnimation::Create(button, &button->SizeOffset, 0.4f, SpecialVector2{ 230, 64 }, Animate::Bounce, Animate::Out);
 	});
-	Hello->AddEvent(MOUSE_LEAVE, [Hello](Instance* th) {
-		Animate::SafeAnimation::Create(Hello, &Hello->SizeOffset, 0.4, SpecialVector2{ 340, 80 }, Animate::Bounce, Animate::Out);
-		Animate::SafeAnimation::Create(Hello, &Hello->Roundness, 0.4, 0.2, Animate::Bounce, Animate::Out);
-		Animate::SafeAnimation::Create(Hello, &Hello->Rotation, 0.4, 0, Animate::Bounce, Animate::Out);
+	button->AddEvent(MOUSE_LEAVE, [button](Instance*) {
+		Animate::SafeAnimation::Create(button, &button->SizeOffset, 0.4f, SpecialVector2{ 200, 56 }, Animate::Bounce, Animate::Out);
 	});
-	Hello->AddEvent(MOUSE_CLICK, [Hello](Instance* th) {
-		for (int i = 0; i < 5; i++) {
-			// Tasks::Task, task which will call lambda function on timer end. Can be canceled while timer > 0
-			Tasks::Task::Create(0.1 * i, [Hello, i]() {
-				Hello->Text += std::to_string(i+1);
-			});
-		}
+	button->AddEvent(MOUSE_CLICK, [button, clicks = 0](Instance*) mutable {
+		button->Text = "Clicks: " + std::to_string(++clicks);
 	}, MOUSE_LEFT);
-	Hello->AddEvent(TEXT_CHANGED, [Hello](Instance* th) { std::cout << Hello->Text.c_str() << std::endl; });
 
-	TextBox* World = TextBox::New(Background);
-	World->AnchorPosition = { 0.5, 0.5 };
-	World->Position = { 0.5, 0.5 };
-	World->PositionOffset = { 200, 0 };
-	World->SizeOffset = { 340, 80 };
-	World->Text = "";
-	World->PlaceholderText = " World ";
-	World->MaxSymbols = 10;
-	World->CursorColor = { 0, 102, 102, 255 };
-	World->Roundness = 0.2;
-	World->Active = true;
-	World->BorderThickness = 3;
-	World->TextColor = { 224, 244, 244, 255 };
-	World->BackgroundColor = { 0, 102, 204, 255 };
-	World->BorderColor = { 0, 102, 102, 255 };
-	World->AddEvent(MOUSE_ENTER, [World](Instance* th) {
-		// SafeAnimation linked to object World. This animation will be deleted when World deletes
-		Animate::SafeAnimation::Create(World, &World->SizeOffset, 0.4, SpecialVector2{ 400, 100 }, Animate::Bounce, Animate::Out);
-		Animate::SafeAnimation::Create(World, &World->Rotation, 0.4, -10, Animate::Bounce, Animate::Out);
+	ToggleSwitcher* toggle = ToggleSwitcher::New(card);
+	toggle->AnchorPosition = { 0.5, 0.5 };
+	toggle->Position = { 0.5, 0.82 };
+	toggle->SizeOffset = { 72, 34 };
+	toggle->Roundness = 1;
+	toggle->BackgroundColor = { 30, 27, 75, 255 };
+	toggle->SliderColor = { 255, 255, 255, 255 };
+	toggle->Active = true;
+	toggle->OnToggle([gradient](Instance*, bool on) {
+		Animate::Gradients::Create(gradient, 0.8f, on ? Ocean : Aurora, Animate::Sine, Animate::Out);
 	});
-	World->AddEvent(MOUSE_LEAVE, [World](Instance* th) {
-		Animate::SafeAnimation::Create(World, &World->SizeOffset, 0.4, SpecialVector2{ 340, 80 }, Animate::Bounce, Animate::Out);
-		Animate::SafeAnimation::Create(World, &World->Rotation, 0.4, 0, Animate::Bounce, Animate::Out);
-	});
-	World->AddEvent(CHILD_ADDED, [](Instance* th, Instance* child) {
-		std::cout << "Child added " << child->Name << std::endl;
-	});
-	World->AddEvent(TEXT_CHANGED, [World](Instance* th) { std::cout << !World->Text << std::endl; });
 
-	GetCurrentContext()->ALLOW_FPS = true; // Allows to show FPS label on F1
-	GetCurrentContext()->ALLOW_DEBUG = true; // Allows to show debug menu on F2
-
-	GetCurrentContext()->SetMinimalWindowSize(600, 400);
-	StartNewWindow(Root, { 1200, 800, -1 }, "Test program", "textures/test.jpg", FLAG_WINDOW_RESIZABLE);
-	DeleteSimpleUIContext(context);
+	StartNewWindow(root, { 800, 500, 0 }, "simpleUI demo");
 }
 ```
 

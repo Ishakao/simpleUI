@@ -13,8 +13,33 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_RECT_PACK_IMPLEMENTATION
 
+#include <sstream>
+
+using enum SIMPLEUI_CORE::KeyboardKey;
+using SIMPLEUI_CORE::IsKeyPressed;
+using SIMPLEUI_CORE::IsKeyDown;
+using SIMPLEUI_CORE::IsKeyRepeated;
+
+namespace {
+	#ifdef GLES30
+		constexpr int MAX_TEXTURE_LIMIT = 4096;
+	#else
+		constexpr int MAX_TEXTURE_LIMIT = 16384;
+	#endif
+}
+
 #include <stb_image_write.h>
 #include <stb_rect_pack.h>
+
+#if defined(_WIN32)
+	#ifndef NOMINMAX
+		#define NOMINMAX
+	#endif
+	#define WIN32_LEAN_AND_MEAN
+	#define NOGDI
+	#define NOUSER
+	#include <windows.h>
+#endif
 
 void SIMPLEUI_CONTEXT::PushClip(const SIMPLEUI_CONTEXT::ClipData& c) {
     if (clips.size() >= MAX_CLIP_STACK_SIZE) {
@@ -65,6 +90,29 @@ void SIMPLEUI_CONTEXT::SetWindowSize(int newW, int newH) {
 
 void SIMPLEUI_CONTEXT::SetWindowPosition(int newX, int newY) {
     SIMPLEUI_CORE::SetWindowPosition(newX, newY);
+}
+
+SIMPLEUI_CORE::Vector2 SIMPLEUI_CONTEXT::GetWindowSize() {
+    return {GetCurrentContext()->winWidth, GetCurrentContext()->winHeight};
+}
+
+SIMPLEUI_CORE::Vector2 SIMPLEUI_CONTEXT::GetWindowPosition() {
+    return SIMPLEUI_CORE::GetWindowPosition();
+}
+
+void SIMPLEUI_CONTEXT::SetWindowIcon(const std::string& name) {
+	if (SIMPLEUI_CORE::IsWindowReady()) {
+		auto it1 = GetCurrentContext()->loadedImages.find(name);
+		if (it1 != GetCurrentContext()->loadedImages.end()) {
+			SIMPLEUI_CORE::SetWindowIcon(it1->second.first);
+		}
+	}
+}
+
+void SIMPLEUI_CONTEXT::SetWindowIcon(const SIMPLEUI_CORE::Image& icon) {
+	if (SIMPLEUI_CORE::IsWindowReady()) {
+		SIMPLEUI_CORE::SetWindowIcon(icon);
+	}
 }
 
 void SIMPLEUI_CONTEXT::SetMinimalWindowSize(int newX, int newY) {
@@ -401,11 +449,11 @@ Atlas::Atlas(int size, bool m, int pad) : Mipmaped(m), padding(pad) {
         impl->nodes.resize(size);
         SIMPLEUI_CORE::SetTextureFilter(tex.texture, SIMPLEUI_CORE::FILTER_BILINEAR);
         SIMPLEUI_CORE::SetTextureWrap(tex.texture, SIMPLEUI_CORE::WRAP_CLAMP);
-        std::cout << BLUE_ANSI << "Loaded new render texture for atlas (" << size << "x" << size << ")" << DEFAULT_ANSI << std::endl;
+        SUI_LOG(SIMPLEUI_LOG::Info, "Loaded new render texture for atlas (" << size << "x" << size << ")");
         stbrp_init_target(&impl->ctx, size, size, impl->nodes.data(), (int)impl->nodes.size());
         GetCurrentContext()->AtlasArray.push_back(this);
     } else {
-        std::cout << RED_ANSI << "Cannot load atlas with size " << size << "x" << size << DEFAULT_ANSI << std::endl;
+        SUI_LOG(SIMPLEUI_LOG::Error, "Cannot load atlas with size " << size << "x" << size);
     }
 }
 
@@ -414,7 +462,7 @@ Atlas::~Atlas() {
     c->AtlasesToDelete.erase(this);
     if (c->GlyphAtlas == this) c->GlyphAtlas = nullptr;
 
-    std::cout << YELLOW_ANSI << "Unloaded atlas [" << tex.id << "] (" << tex.texture.width << "x" << tex.texture.height << ")" << DEFAULT_ANSI << std::endl;
+    SUI_LOG(SIMPLEUI_LOG::Warn, "Unloaded atlas [" << tex.id << "] (" << tex.texture.width << "x" << tex.texture.height << ")");
 
     if (impl) delete impl;
 
@@ -474,7 +522,7 @@ AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, bool mipmaped
 		Atlas* atlas = new Atlas(size, mipmaped);
 
         if (!atlas->loaded) {
-			std::cout << RED_ANSI << "Atlas cannot be created with size " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
+			SUI_LOG(SIMPLEUI_LOG::Error, "Atlas cannot be created with size " << size << "x" << size << ".");
 			delete atlas;
 			return {};
 		}
@@ -482,7 +530,7 @@ AtlasTexture LoadTextureOnAtlas(const SIMPLEUI_CORE::Image& image, bool mipmaped
 		AtlasTexture t = atlas->add(image);
 		if (t.id) return t;
 
-		std::cout << YELLOW_ANSI << "Image cannot be placed on atlas " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Warn, "Image cannot be placed on atlas " << size << "x" << size << ".");
 		delete atlas;
 	}
 
@@ -504,7 +552,7 @@ AtlasTexture LoadRenderTextureOnAtlas(int width, int height, bool mipmaped, int 
 		Atlas* atlas = new Atlas(size, mipmaped);
 
 		if (!atlas->loaded) {
-			std::cout << RED_ANSI << "Atlas cannot be created with size " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
+			SUI_LOG(SIMPLEUI_LOG::Error, "Atlas cannot be created with size " << size << "x" << size << ".");
 			delete atlas;
 			return {};
 		}
@@ -512,7 +560,7 @@ AtlasTexture LoadRenderTextureOnAtlas(int width, int height, bool mipmaped, int 
 		AtlasTexture t = atlas->add(width, height);
 		if (t.id) return t;
 
-		std::cout << YELLOW_ANSI << "Image cannot be placed on atlas " << size << "x" << size << "." << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Warn, "Image cannot be placed on atlas " << size << "x" << size << ".");
 		delete atlas;
 	}
 
@@ -537,14 +585,14 @@ void LoadImage(const std::string& name, const std::string& path) {
 	} else {
 		if (GetCurrentContext()->pendingImages.find(name) != GetCurrentContext()->pendingImages.end()) {
 			GetCurrentContext()->imagesLoadingMtx.unlock();
-			std::cout << YELLOW_ANSI << "Image: " << name << " already exists" << DEFAULT_ANSI << std::endl;
+			SUI_LOG(SIMPLEUI_LOG::Warn, "Image: " << name << " already exists");
 			return;
 		}
 
 		SIMPLEUI_CORE::Image img = SIMPLEUI_CORE::LoadImage(path.c_str());
 		if (!img.data) {
 			GetCurrentContext()->imagesLoadingMtx.unlock();
-			std::cout << YELLOW_ANSI << "Image: " << name << " error while loading" << DEFAULT_ANSI << std::endl;
+			SUI_LOG(SIMPLEUI_LOG::Warn, "Image: " << name << " error while loading");
 			return;
 		}
 
@@ -601,7 +649,7 @@ int LoadNewShaderFromMemory(const char* vs, const char* fs) {
 SIMPLEUI_CORE::Shader GetShader(int id) {
 	auto it = GetCurrentContext()->shaders.find(id);
 	if (it == GetCurrentContext()->shaders.end()) {
-		std::cout << YELLOW_ANSI << "Shader: " << id << " was not found" << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Warn, "Shader: " << id << " was not found");
 		throw std::runtime_error("GetShader runtime error");
 	}
 	return it->second;
@@ -876,7 +924,7 @@ bool FT_TextManagement::CreateFont(const std::string& name, const std::vector<st
     GetCurrentContext()->Fonts.emplace_back(paths, size);
     if (!GetCurrentContext()->Fonts.back().Valid()) {
         GetCurrentContext()->Fonts.pop_back();
-        std::cout << RED_ANSI << "Font \"" << name << "\" failed to load" << DEFAULT_ANSI << std::endl;
+        SUI_LOG(SIMPLEUI_LOG::Error, "Font \"" << name << "\" failed to load");
         return false;
     }
 
@@ -884,15 +932,17 @@ bool FT_TextManagement::CreateFont(const std::string& name, const std::vector<st
     return true;
 }
 
-const FT_TextManagement::LineLayout& FT_TextManagement::GetLine(FT_TextManagement::FT_Font& font, std::string_view sv) {
+std::shared_ptr<const FT_TextManagement::LineLayout> FT_TextManagement::GetLine(FT_TextManagement::FT_Font& font, std::string_view sv) {
     uint64_t h = std::hash<std::string_view>{}(sv);
     auto& m = font.lineCache;
     auto it = m.find(h);
-    if (it != m.end() and it->second.text == sv) return it->second;
+    if (it != m.end() and it->second->text == sv) return it->second;
 
     if (m.size() > 65536) m.clear();
 
-    LineLayout& ln = m[h];
+    auto ptr = std::make_shared<LineLayout>();
+    m[h] = ptr;
+    LineLayout& ln = *ptr;
     ln.text.assign(sv.data(), sv.size());
     ln.quads.clear();
     ln.w = 0;
@@ -931,7 +981,58 @@ const FT_TextManagement::LineLayout& FT_TextManagement::GetLine(FT_TextManagemen
     ln.count = (int)sh.size();
 
     SIMPLEUI_CORE::UnloadCodepoints(cps);
-    return ln;
+    return ptr;
+}
+
+static void PatchLayout(FT_TextManagement::FT_Font& font, FT_TextManagement::Layout& L, std::string_view sv) {
+    using FT_TextManagement::LineSpan;
+
+    const std::string_view old = L.text;
+    const size_t common = std::min(old.size(), sv.size());
+
+    size_t p = 0;
+    while (p + 4096 <= common and std::memcmp(old.data() + p, sv.data() + p, 4096) == 0) p += 4096;
+    while (p < common and old[p] == sv[p]) p++;
+
+    const size_t limit = common - p;
+    size_t s = 0;
+    while (s + 4096 <= limit and std::memcmp(old.data() + old.size() - s - 4096, sv.data() + sv.size() - s - 4096, 4096) == 0) s += 4096;
+    while (s < limit and old[old.size() - 1 - s] == sv[sv.size() - 1 - s]) s++;
+
+    auto after = [&](size_t v) {
+        return static_cast<size_t>(std::upper_bound(L.lines.begin(), L.lines.end(), v, [](size_t a, const LineSpan& l) { return a < l.begin; }) - L.lines.begin());
+    };
+
+    const size_t n = L.lines.size();
+    const size_t first = n ? after(p) - 1 : 0;
+    const size_t tail = after(old.size() - s);
+    const ptrdiff_t delta = static_cast<ptrdiff_t>(sv.size()) - static_cast<ptrdiff_t>(old.size());
+    const size_t stop = tail < n ? L.lines[tail].begin + delta - 1 : sv.size();
+    const int oldTailQuad = tail < n ? L.lines[tail].quadStart : 0;
+
+    std::vector<LineSpan> fresh;
+    size_t pos = n ? L.lines[first].begin : 0;
+    int quad = n ? L.lines[first].quadStart : 0;
+
+    while (true) {
+        size_t end = sv.find('\n', pos);
+        if (end == std::string_view::npos or end > stop) end = stop;
+        auto line = FT_TextManagement::GetLine(font, sv.substr(pos, end - pos));
+        const int count = static_cast<int>(line->quads.size());
+        fresh.push_back({ std::move(line), quad, pos });
+        quad += count;
+        if (end >= stop) break;
+        pos = end + 1;
+    }
+
+    for (size_t i = tail; i < n; i++) {
+        L.lines[i].quadStart += quad - oldTailQuad;
+        L.lines[i].begin += delta;
+    }
+
+    L.lines.erase(L.lines.begin() + first, L.lines.begin() + tail);
+    L.lines.insert(L.lines.begin() + first, std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end()));
+    L.text.assign(sv);
 }
 
 const FT_TextManagement::Layout& FT_TextManagement::GetLayout(FT_TextManagement::FT_Font& font, const char* text) {
@@ -944,49 +1045,36 @@ const FT_TextManagement::Layout& FT_TextManagement::GetLayout(FT_TextManagement:
     if (it != m.end() and it->second.text == sv) return it->second;
 
     if (big) {
+        auto node = m.extract(font.lastBigKey);
+        font.lastBigKey = h;
+        if (!node.empty()) {
+            node.key() = h;
+            PatchLayout(font, node.mapped(), sv);
+            return m.insert(std::move(node)).position->second;
+        }
         if (m.size() >= 8) m.erase(m.begin());
     } else if (m.size() > 32768) {
         m.clear();
     }
 
     Layout& L = m[h];
-    L.text.assign(sv.data(), sv.size());
-    L.quads.clear();
+    L.text.clear();
     L.lines.clear();
     L.baseLineH = font.BaseLineHeight();
-    L.quads.reserve(sv.size());
-
-    float y = 0;
-    size_t start = 0;
-    while (true) {
-        size_t end = sv.find('\n', start);
-        if (end == std::string_view::npos) end = sv.size();
-
-        const LineLayout& ln = GetLine(font, sv.substr(start, end - start));
-        int quadStart = (int)L.quads.size();
-        for (const Quad& q : ln.quads) {
-            Quad c = q;
-            c.oy += y;
-            L.quads.push_back(c);
-        }
-        L.lines.push_back({ ln.w, ln.count, quadStart });
-
-        y += L.baseLineH;
-        if (end >= sv.size()) break;
-        start = end + 1;
-    }
+    PatchLayout(font, L, sv);
     return L;
 }
 
 SIMPLEUI_CORE::Vector2 FT_TextManagement::MeasureTextEx(FT_TextManagement::FT_Font& font, const char* text, float size, int spacing) {
     const Layout& L = GetLayout(font, text);
-    float s = (float)size / (float)font.BaseSize();
+    float s = size / static_cast<float>(font.BaseSize());
     float maxW = 0.0f;
-    for (const LineSpan& line : L.lines) {
-        float w = line.count > 0 ? (line.baseW * s + (float)(line.count - 1) * spacing) : 0.0f;
+    for (const LineSpan& span : L.lines) {
+        const LineLayout& ln = *span.line;
+        float w = ln.count > 0 ? (ln.w * s + static_cast<float>(ln.count - 1) * spacing) : 0.0f;
         if (w > maxW) maxW = w;
     }
-    return { maxW, (float)L.lines.size() * L.baseLineH * s };
+    return { maxW, static_cast<float>(L.lines.size()) * L.baseLineH * s };
 }
 
 void FT_TextManagement::DrawTextEx(FT_TextManagement::FT_Font& font, const char* text, 
@@ -994,53 +1082,47 @@ void FT_TextManagement::DrawTextEx(FT_TextManagement::FT_Font& font, const char*
     std::vector<SIMPLEUI_CORE::Color>* c, TexturedTextLabelData* textlabeldata) {
     const Layout& L = GetLayout(font, text);
     SIMPLEUI_CORE::Color colorTint = { 255, 255, 255, tint.a };
-    float s = fontSize / (float)font.BaseSize();
+    float s = fontSize / static_cast<float>(font.BaseSize());
 
-    size_t qBegin = 0;
-    size_t qEnd = L.quads.size();
+    int first = 0;
+    int last = static_cast<int>(L.lines.size()) - 1;
 
-    if (textlabeldata and textlabeldata->Rotation == 0.0f and !L.lines.empty()) {
+    if (textlabeldata and textlabeldata->Rotation == 0.0f) {
         float lh = L.baseLineH * s;
         if (lh > 0) {
             float top = textlabeldata->RealPos.y;
             float bottom = top + textlabeldata->RealSize.y;
-            int n = (int)L.lines.size();
-            int first = std::max(0, (int)std::floor((top - pos.y) / lh) - 1);
-            int last = std::min(n - 1, (int)std::floor((bottom - pos.y) / lh) + 1);
-            if (first > last) return;
-            qBegin = (size_t)L.lines[first].quadStart;
-            qEnd = last + 1 < n ? (size_t)L.lines[last + 1].quadStart : L.quads.size();
+            first = std::max(first, static_cast<int>(std::floor((top - pos.y) / lh)) - 1);
+            last = std::min(last, static_cast<int>(std::floor((bottom - pos.y) / lh)) + 1);
         }
     }
 
-    size_t i = qBegin;
-
-    Atlas* last = nullptr;
+    Atlas* lastAtlas = nullptr;
     SIMPLEUI_CORE::Texture tex{};
-    for (size_t qi = qBegin; qi < qEnd; qi++) {
-        const Quad& q = L.quads[qi];
-        if (q.atlas != last) { last = q.atlas; tex = last->texture(); }
 
-        SIMPLEUI_CORE::Rectangle dst = {
-            pos.x + q.ox * s + (float)q.col * spacing,
-            pos.y + q.oy * s,
-            q.w * s,
-            q.h * s
-        };
+    for (int n = first; n <= last; n++) {
+        const LineSpan& span = L.lines[n];
+        size_t i = span.quadStart;
 
-        SIMPLEUI_CORE::Color symbolColor = tint;
+        for (const Quad& q : span.line->quads) {
+            if (q.atlas != lastAtlas) { lastAtlas = q.atlas; tex = lastAtlas->texture(); }
 
-        if (c) {
-            if (i < c->size()) {
-                symbolColor = (*c)[i];
-                i++;
-            } else if (q.color) symbolColor = colorTint;
-        } else if (q.color) symbolColor = colorTint;
+            SIMPLEUI_CORE::Rectangle dst = {
+                pos.x + q.ox * s + static_cast<float>(q.col) * spacing,
+                pos.y + (q.oy + n * L.baseLineH) * s,
+                q.w * s,
+                q.h * s
+            };
 
-        if (textlabeldata) {
-            SIMPLEUI_GRAPHICS_WRAPS::DrawTexturePro(tex, textlabeldata->RealPos, textlabeldata->RealSize, q.src, dst, textlabeldata->Origin, textlabeldata->Rotation, symbolColor, textlabeldata->Roundness);
-        } else {
-            SIMPLEUI_GRAPHICS_WRAPS::DrawTexturePro(tex, { dst.x, dst.y }, { dst.width, dst.height }, q.src, dst, { 0, 0 }, 0, symbolColor, 0);
+            SIMPLEUI_CORE::Color symbolColor = q.color ? colorTint : tint;
+            if (c and i < c->size()) symbolColor = (*c)[i];
+            i++;
+
+            if (textlabeldata) {
+                SIMPLEUI_GRAPHICS_WRAPS::DrawTexturePro(tex, textlabeldata->RealPos, textlabeldata->RealSize, q.src, dst, textlabeldata->Origin, textlabeldata->Rotation, symbolColor, textlabeldata->Roundness);
+            } else {
+                SIMPLEUI_GRAPHICS_WRAPS::DrawTexturePro(tex, { dst.x, dst.y }, { dst.width, dst.height }, q.src, dst, { 0, 0 }, 0, symbolColor, 0);
+            }
         }
     }
 }
@@ -2209,10 +2291,10 @@ void Instance::SetParent(Instance* ptr) {
 		ptr->childrenAddedInFrame.push_back({UniqueID, this});
 		ptr->updateChildrenZIndex = true;
 
-		Instance* asc = FindFirstAncestorOfClass(SCROLLFRAME);
+		Instance* scrollChild = (Parent->Class == SCROLLFRAME ? this : GetAncestorWhichParentIsScrollFrame(this));
 
-		if (asc) {
-			static_cast<ScrollFrame*>(asc)->UpdateSectors(this);
+		if (scrollChild) {
+			static_cast<ScrollFrame*>(scrollChild->Parent)->UpdateSectors(scrollChild);
 		}
 	}
 }
@@ -2667,8 +2749,9 @@ void FlushRectanglesBatch() {
 
 
 void Object2D::SameUpdate() {
-    if (Active != lastActive or lastZIndex != ZIndex) {
-        lastActive = Active;
+    lastActive = Active;
+
+    if (lastZIndex != ZIndex) {
         lastZIndex = ZIndex;
 
         if (Parent) {
@@ -3939,7 +4022,6 @@ void TextLabel::updateLayout() {
 }
 
 void TextLabel::updateTexture() {
-    queued = false;
     rasterFont = rasterTarget();
     if (rasterFont <= 0.0f) {
         textSizeOnTexture = {};
@@ -4059,10 +4141,9 @@ void TextLabel::Draw() {
             if (!needRaster and !hasTexture and !allocFailed and Text.size() and rasterTarget() > 0.0f) needRaster = true;
             if (!needRaster and hasTexture and rasterFont > 0.0f and (currentScale > TextTextureUpdateAspect or currentScale < 0.5f) and rasterTarget() != rasterFont) needRaster = true;
 
-            if ((needRaster and !queued)) {
+            if (needRaster) {
                 if (rebuildVisible) rebuildVisibleText();
-                queued = true;
-                GetCurrentContext()->textLabelsToUpdateTexture.push_back(this);
+                updateTexture();
             }
 
             if (rasterFont > 1 and cachedText.id != 0) {
@@ -4112,8 +4193,6 @@ TextLabel* TextLabel::Clone() const {
     i->rebuildVisible = true;
     i->allocFailed = false;
     i->textSizeOnTexture={0,0};
-    GetCurrentContext()->textLabelsToUpdateTexture.push_back(i);
-    i->queued = true;
 
     return i;
 }
@@ -4229,10 +4308,8 @@ void TextBox::updateVisible() {
         if (HideText == '\0') {
             visibleText = Text;
         } else {
-            visibleText = "";
-            for (int i = 0; i < charOffsets.size() - 1; i++) {
-                visibleText += HideText;
-            }
+            visibleText.resize(charOffsets.size() - 1);
+            memset(visibleText.data(), HideText, charOffsets.size() - 1);
         }
 
         for (char c : visibleText) {
@@ -4257,7 +4334,7 @@ void TextBox::updateTexture() {
     }
 
     if (!cachedText.currentAtlas) {
-        std::cout << RED_ANSI << "Atlas was nullptr" << DEFAULT_ANSI << std::endl;
+        SUI_LOG(SIMPLEUI_LOG::Error, "Atlas was nullptr");
         return;
     }
 
@@ -4300,21 +4377,13 @@ void TextBox::updateViewportPosition() {
 
     if (CursorIndex >= 0) {
         int idx = std::min(CursorIndex, (int)charOffsets.size() - 1);
-        int s = 0;
-        for (int i = idx - 1; i >= 0; i--) {
-            if (Text[charOffsets[i]] == '\n') {
-                s = charOffsets[i + 1];
-                break;
-            }
-        }
+        if (lineStarts.empty()) rebuildLineStarts();
+        int line = static_cast<int>(std::upper_bound(lineStarts.begin(), lineStarts.end(), idx) - lineStarts.begin()) - 1;
+        int s = charOffsets[lineStarts[line]];
 
         std::string beforeOnLine = Text.substr(s, charOffsets[idx] - s);
         float cx = MeasureTextEx(getFont(FontFaceIndex), beforeOnLine.c_str(), textParams.z, Spacing).x;
         float lineH = cachedLineH > 0.0f ? cachedLineH : textParams.z;
-        int line = 0;
-        for (int i = 0; i < idx; i++) {
-            if (Text[charOffsets[i]] == '\n') line++;
-        }
         float cy = line * lineH;
 
         if (calcX) {
@@ -4327,7 +4396,7 @@ void TextBox::updateViewportPosition() {
             else if (cy < ViewportPosition.y) ViewportPosition.y = cy;
         }
     }
-
+    
     SIMPLEUI_CORE::Vector2 full = MeasureTextEx(getFont(FontFaceIndex), Text.c_str(), textParams.z, Spacing);
     ViewportPosition.x = calcX ? std::clamp<float>(ViewportPosition.x, 0.0f, std::max(0.0f, full.x - RealSize.x)) : 0.0f;
     ViewportPosition.y = calcY ? std::clamp<float>(ViewportPosition.y, 0.0f, std::max(0.0f, full.y - RealSize.y)) : 0.0f;
@@ -5300,7 +5369,7 @@ void ImageLabel::SetImage(const std::string& name) {
     if (!pair.first.data) {
         if (imageNotFoundCooldown > 0.5f) {
             imageNotFoundCooldown = 0;
-            std::cout << "Image \"" << name << "\" was not found (" << Name << " | " << this << ")" << std::endl;
+            SUI_LOG(SIMPLEUI_LOG::Warn, "Image \"" << name << "\" was not found (" << Name << " | " << this << ")");
         }
 
         imageNotFoundCooldown += GetCurrentContext()->DeltaTime;
@@ -5667,7 +5736,7 @@ void SIMPLEUI_CONTEXT::CollectDeadObjects() {
 void Delete(Instance* ptr) {
 	if (!ptr) return;
 	if (ptr == GetRoot()) {
-		std::cout << YELLOW_ANSI << "Root object has resistance from deleting" << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Warn, "Root object has resistance from deleting");
 		return;
 	}
 	if (ptr->DestroyCalled) return;
@@ -6529,11 +6598,11 @@ void SIMPLEUI_DEBUG::ToggleDebug() {
 #ifdef SIMPLEUI_TEST
 
 #define SUI_CHECK(expr) \
-    do { if (!(expr)) { std::cerr << RED_ANSI << "check failed: " #expr " at " << __FILE__ << ":" << __LINE__ << DEFAULT_ANSI << std::endl; std::abort(); } } while (0)
+    do { if (!(expr)) { SUI_LOG(SIMPLEUI_LOG::Error, "check failed: " #expr " at " << __FILE__ << ":" << __LINE__); std::abort(); } } while (0)
 
 // I will add tests after creating documentation
 void SUI_TestSystems() {
-    std::cout << GREEN_ANSI << "All tests were completed successfully" << DEFAULT_ANSI << std::endl;
+    SUI_LOG(SIMPLEUI_LOG::Info, "All tests were completed successfully");
 }
 
 #endif
@@ -6548,12 +6617,12 @@ void SetSimpleUIContext(int contextID) {
         return;
     }
 
-    std::cout << YELLOW_ANSI << "No context with id " << contextID << std::endl;
+    SUI_LOG(SIMPLEUI_LOG::Warn, "No context with id " << contextID);
 }
 
 SIMPLEUI_CONTEXT* GetCurrentContext() {
     if (!_currentSimpleUIContextPointer) {
-        std::cout << YELLOW_ANSI << "Current context was nullptr" << std::endl;
+        SUI_LOG(SIMPLEUI_LOG::Warn, "Current context was nullptr");
     }
 
     return _currentSimpleUIContextPointer;
@@ -6564,7 +6633,7 @@ int CreateSimpleUIContext() {
 
     int id = _currentIncrementalSimpleUIContextID.load(std::memory_order_acquire);
     _currentIncrementalSimpleUIContextID.store(_currentIncrementalSimpleUIContextID + 1, std::memory_order_release);
-    SIMPLEUI_CONTEXT* ctx = new SIMPLEUI_CONTEXT;
+    SIMPLEUI_CONTEXT* ctx = new SIMPLEUI_CONTEXT(id);
     _simpleUIContexts.insert({id, ctx});
     return id;
 }
@@ -6581,22 +6650,13 @@ void DeleteSimpleUIContext(int contextID) {
     }
 }
 
-void SetWindowIcon(const std::string& name) {
-	if (SIMPLEUI_CORE::IsWindowReady()) {
-		auto it1 = GetCurrentContext()->loadedImages.find(name);
-		if (it1 != GetCurrentContext()->loadedImages.end()) {
-			SIMPLEUI_CORE::SetWindowIcon(it1->second.first);
-		}
-	}
-}
-
 bool SUI_InitNewWindow(Instance* StartInstance, WindowData windowData, const char* name, const char* iconName, unsigned int flags) {
     #ifdef SIMPLEUI_TEST
         SUI_TestSystems();
     #endif
     
     if (!StartInstance) {
-		std::cout << RED_ANSI << "start() requires root object and creating scene from root (use GetRoot())" << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Error, "start() requires root object and creating scene from root (use GetRoot())");
 		return false;
 	}
 
@@ -6608,7 +6668,7 @@ bool SUI_InitNewWindow(Instance* StartInstance, WindowData windowData, const cha
 	SIMPLEUI_CORE::InitWindow(windowData.width, windowData.height, name);
 
 	if (!SIMPLEUI_CORE::IsWindowReady()) {
-		std::cout << RED_ANSI << "InitWindow failed" << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Error, "InitWindow failed");
 		return false;
 	}
 
@@ -6641,11 +6701,11 @@ void SUI_LoadPendings() {
 	CreateFont(GetCurrentContext()->DEBUG_MENU_FONT_NAME, "Fonts/RobotoMono.ttf", 35); // Basic Font 2
 
 	if (GetCurrentContext()->FontsIndexes.find(GetCurrentContext()->BASIC_FONT_NAME) == GetCurrentContext()->FontsIndexes.end()) {
-		SIMPLEUI_THROW("default font not found, expected Fonts/InterRegular.ttf beside the executable");
+		SIMPLEUI_THROW_WITH_INFO("default font not found, expected Fonts/InterRegular.ttf beside the executable", __LINE__, __FILE__);
 	}
 
 	if (GetCurrentContext()->FontsIndexes.find(GetCurrentContext()->DEBUG_MENU_FONT_NAME) == GetCurrentContext()->FontsIndexes.end()) {
-		SIMPLEUI_THROW("default font not found, expected Fonts/RobotoMono.ttf beside the executable");
+		SIMPLEUI_THROW_WITH_INFO("default font not found, expected Fonts/RobotoMono.ttf beside the executable", __LINE__, __FILE__);
 	}
 
 	GetCurrentContext()->rectangleRoundnessShader = LoadNewShaderFromMemory(SIMPLEUI_SHADER::GetVert(), SIMPLEUI_SHADER::GetFrag());
@@ -6705,7 +6765,7 @@ void SUI_RenderFrame(Instance* StartInstance) {
 
 	if (IsKeyPressed(KEY_F1) and GetCurrentContext()->ALLOW_FPS) { SIMPLEUI_DEBUG::ToggleFPS(); }
 	if (IsKeyPressed(KEY_F2) and GetCurrentContext()->ALLOW_DEBUG) { SIMPLEUI_DEBUG::ToggleDebug(); }
-	if (IsKeyPressed(KEY_F3) and GetCurrentContext()->ALLOW_FPS) { std::cout << BLUE_ANSI << GetCurrentContext()->accurateFPS << DEFAULT_ANSI << std::endl; }
+	if (IsKeyPressed(KEY_F3) and GetCurrentContext()->ALLOW_FPS) { SUI_LOG(SIMPLEUI_LOG::Info, GetCurrentContext()->accurateFPS); }
 	if (IsKeyPressed(KEY_F4) and GetCurrentContext()->ALLOW_FPS) { SIMPLEUI_DEBUG::ToggleFrameTimeGraph(); }
 
 	GetCurrentContext()->framesSinceStart += 1;
@@ -6717,11 +6777,6 @@ void SUI_RenderFrame(Instance* StartInstance) {
 	if (GetCurrentContext()->fpsVisible) {
 		SIMPLEUI_DEBUG::updateGraph();
 	}
-
-	for (TextLabel* t : GetCurrentContext()->textLabelsToUpdateTexture) {
-		t->updateTexture();
-	}
-	GetCurrentContext()->textLabelsToUpdateTexture.clear();
 
 	for (auto& [ptr, id, t, f, m] : GetCurrentContext()->EventToAdd) {
 		ptr->events.push_back({ id, t, f, m });
@@ -6874,7 +6929,16 @@ void SUI_RenderLoop(Instance* StartInstance) {
             (GetCurrentContext()->rcondition == WaitEventCondition::SKIP_NOT_VISIBLE and !visible) or
             (GetCurrentContext()->rcondition == WaitEventCondition::SKIP_UNFOCUSED and !focused);
 
-        if (shouldSkipRender) {
+        if (shouldSkipRender and GetCurrentContext()->oneTimeNow) {
+            GetCurrentContext()->oneTimeNow = false;
+            GetCurrentContext()->oneTimeFocused = true;
+        }
+
+        if (!shouldSkipRender and GetCurrentContext()->oneTimeFocused) {
+            GetCurrentContext()->oneTimeFocused = false;
+        }
+
+        if (shouldSkipRender and !GetCurrentContext()->renderAlways and !GetCurrentContext()->oneTimeFocused) {
             SIMPLEUI_CORE::WaitForEvent(100);
             continue;
         }
@@ -6907,7 +6971,7 @@ void StartInCurrentWindow(Instance* StartInstance) {
 	SetConsoleUTF8();
 
 	if (!SIMPLEUI_CORE::IsWindowReady()) {
-		std::cout << RED_ANSI << "Window not inited. Start declined" << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Error, "Window not inited. Start declined");
 		return;
 	}
 
@@ -6934,7 +6998,7 @@ bool SUI_InitEmbedded(SDL_Window* hostWindow, int width, int height, GLADloadfun
 	if (!glCreateProgram) {
 		GLADloadfunc loader = glLoader ? glLoader : (GLADloadfunc)SDL_GL_GetProcAddress;
 		if (!SUI_GLAD_LOAD(loader)) {
-			std::fprintf(stderr, "SUI_GLAD_LOAD failed\n");
+			SUI_LOG(SIMPLEUI_LOG::Error, "SUI_GLAD_LOAD failed\n");
 			return false;
 		}
 	}
@@ -6989,4 +7053,70 @@ void SetConsoleUTF8() {
         SetConsoleOutputCP(CP_UTF8);
         SetConsoleCP(CP_UTF8);
     #endif
+}
+
+void AwakeRender(int contextID) {
+    SIMPLEUI_CONTEXT* ctx = nullptr;
+
+    if (contextID < 0) {
+        ctx = GetCurrentContext();
+    } else {
+        std::lock_guard<std::mutex> lk(_contextManagementMutex);
+
+        auto it = _simpleUIContexts.find(contextID);
+        if (it != _simpleUIContexts.end()) ctx = it->second;
+    }
+
+    if (ctx) {
+        SDL_Event e{};
+        e.type = SDL_RegisterEvents(1);
+
+        std::lock_guard<std::mutex> lk(SIMPLEUI_CORE::_contextCoreManagementMutex);
+        auto it = SIMPLEUI_CORE::_CoreContexts.find(ctx->CoreContextID);
+        if (it != SIMPLEUI_CORE::_CoreContexts.end()) SIMPLEUI_CORE::PushEvent(it->second, e);
+
+        ctx->renderAlways = true;
+    }
+}
+
+void OneTimeAwakeRender(int contextID) {
+    SIMPLEUI_CONTEXT* ctx = nullptr;
+
+    if (contextID < 0) {
+        ctx = GetCurrentContext();
+    } else {
+        std::lock_guard<std::mutex> lk(_contextManagementMutex);
+
+        auto it = _simpleUIContexts.find(contextID);
+        if (it != _simpleUIContexts.end()) ctx = it->second;
+    }
+
+    if (ctx) {
+        SDL_Event e{};
+        e.type = SDL_RegisterEvents(1);
+
+        std::lock_guard<std::mutex> lk(SIMPLEUI_CORE::_contextCoreManagementMutex);
+        auto it = SIMPLEUI_CORE::_CoreContexts.find(ctx->CoreContextID);
+        if (it != SIMPLEUI_CORE::_CoreContexts.end()) SIMPLEUI_CORE::PushEvent(it->second, e);
+
+        ctx->oneTimeNow = true;
+    }
+}
+
+void SleepRender(int contextID) {
+    SIMPLEUI_CONTEXT* ctx = nullptr;
+
+    if (contextID < 0) {
+        ctx = GetCurrentContext();
+    } else {
+        std::lock_guard<std::mutex> lk(_contextManagementMutex);
+
+        auto it = _simpleUIContexts.find(contextID);
+        if (it != _simpleUIContexts.end()) ctx = it->second;
+    }
+
+    if (ctx) {
+        ctx->renderAlways = false;
+        ctx->oneTimeNow = false;
+    }
 }

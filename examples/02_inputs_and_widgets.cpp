@@ -114,7 +114,7 @@ int main() {
     notes->EnterInputCondition = TEXTBOX_NEXTLINE_ENTER;
 
     notes->AddEvent(TEXT_CHANGED, [l, notes](Instance* th){
-        l->Text = "Multiline notes (Enter + scroll)";
+        l->Text = "Multiline notes (Enter + scroll) ";
         l->Text += std::to_string(notes->Text.size());
     });
 

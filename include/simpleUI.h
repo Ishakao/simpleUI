@@ -9,7 +9,10 @@
 // simpleUI interfaces are based on a hierarchical structure of objects for convinient objects management		//	
 //																												//
 // Change Logs:																								    //
-// Scene rendering management (context->SetWindowRenderCondition())												//
+// Scene rendering management improves (AwakeRender, OneTimeAwakeRender, SleepRender)							//
+// TextBox optimization, big quantity of Active children performance fix										//
+// Added GetWindowPosition, GetWindowSize. Moved SetWindowIcon to SIMPLEUI_CONTEXT								//
+// Advanced logging, headers cleanup																			//
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
@@ -19,6 +22,32 @@ Use these cmake options to manage project behaviour:
 -DGLES30=ON/OFF - swap between new 4.6 OpenGL and GL ES 3.0 for mobiles or Mac OS
 -DEXCLUDE_SIMPLEUI_EXTENSION=ON/OFF - exclude extension with additional classes [check SUIextension.* files]
 -DSIMPLEUI_TEST=ON/OFF - test mode for simpleui (runs tests on SUI work start)
+
+*/
+
+/*
+
+Logging:
+All library output goes through the SIMPLEUI_LOG namespace (SUIcore.h), nothing is printed directly.
+Messages are built with std::ostringstream and passed to print() together with a level:
+
+  SUI_LOG(SIMPLEUI_LOG::Info, "GL version: " << ver);
+
+Levels (in ascending order): Debug, Info, Warn, Error.
+By default the level is Debug, so all messages are shown. To silence the noise in a release build:
+
+  SIMPLEUI_LOG::level() = SIMPLEUI_LOG::Warn;   // show only warn and error
+  SIMPLEUI_LOG::level() = SIMPLEUI_LOG::Error;  // show only errors
+
+Set it once, before creating any window/context - messages during startup will use the new level too.
+
+Output is colorized per level (debug - gray, info - cyan, warn - yellow, error - red).
+On Windows console ansi codes need ENABLE_VIRTUAL_TERMINAL_PROCESSING, the logger enables it
+automatically on the first message. Colors can be disabled manually (e.g. when logs are piped to a file):
+
+  SIMPLEUI_LOG::enableAnsiColors(false);
+
+Or auto-detected from the environment (WT_SESSION / ConEmuANSI / ANSICON / TERM).
 
 */
 
@@ -44,19 +73,6 @@ Use these cmake options to manage project behaviour:
 #include <cstring>
 #include <SUIcore.h>
 
-#if defined(_WIN32)
-	#ifndef NOMINMAX
-		#define NOMINMAX
-	#endif
-	#define WIN32_LEAN_AND_MEAN
-	#define NOGDI
-	#define NOUSER
-	#include <windows.h>
-#endif
-
-using enum SIMPLEUI_CORE::ConfigFlags;
-using enum SIMPLEUI_CORE::KeyboardKey;
-
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -78,47 +94,8 @@ using enum SIMPLEUI_CORE::KeyboardKey;
 #include <cstddef>
 #include <array>
 #include <cassert>
+#include <cfloat>
 #include <stdexcept>
-
-#ifndef RED_ANSI
-	#define RED_ANSI "\033[31m"
-#endif
-
-#ifndef GREEN_ANSI
-	#define GREEN_ANSI "\033[32m"
-#endif
-
-#ifndef YELLOW_ANSI
-	#define YELLOW_ANSI "\033[33m"
-#endif
-
-#ifndef BLUE_ANSI
-	#define BLUE_ANSI "\033[36m"
-#endif
-
-#ifndef DEFAULT_ANSI
-	#define DEFAULT_ANSI "\033[0m"
-#endif
-
-#ifndef SCROLLFRAME_GRID_SIZE
-	#define SCROLLFRAME_GRID_SIZE 256
-#endif
-
-#ifndef MAX_TEXTURE_LIMIT
-	#ifdef GLES30
-		#define MAX_TEXTURE_LIMIT 4096
-	#else
-		#define MAX_TEXTURE_LIMIT 16384
-	#endif
-#endif
-
-#ifndef DEFAULT_ATLAS_SIZE
-	#define DEFAULT_ATLAS_SIZE 2048
-#endif
-
-#ifndef FLT_MAX
-	#define FLT_MAX          3.402823466e+38F        // max value  (from float.h)
-#endif
 
 template<typename T, typename = void>
 struct is_streamable : std::false_type {};
@@ -132,15 +109,13 @@ inline constexpr bool is_streamable_v = is_streamable<T>::value;
 template<typename T>
 void SIMPLEUI_THROW_WITH_INFO(const T v, long line, const char* file) {
 	if constexpr (is_streamable_v<T>) {
-		std::cout << RED_ANSI << "Throw: _" << v << "_ on line " << line << " (" << file << ")" << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Error, "Throw: _" << v << "_ on line " << line << " (" << file << ")");
 	} else {
-		std::cout << RED_ANSI << "Throw (unstreamable | " << &v << " | size: " << sizeof(T) << ") on line " << line << " (" << file << ")" << DEFAULT_ANSI << std::endl;
+		SUI_LOG(SIMPLEUI_LOG::Error, "Throw (unstreamable | " << &v << " | size: " << sizeof(T) << ") on line " << line << " (" << file << ")");
 	}
-	
+
 	throw std::runtime_error("SIMPLEUI_THROW");
 }
-
-#define SIMPLEUI_THROW(x) SIMPLEUI_THROW_WITH_INFO(x, __LINE__, __FILE__)
 
 class TextLabel;
 class Instance;
@@ -152,6 +127,9 @@ class TextureLabel;
 class LineEx;
 class Atlas;
 class GradientData;
+inline constexpr int SCROLLFRAME_GRID_SIZE = 256;
+inline constexpr int DEFAULT_ATLAS_SIZE = 2048;
+
 struct AtlasTexture;
 
 void UpdateObject2DVector(Object2D*);
@@ -284,11 +262,18 @@ struct Padding {
 	OffsetScale right = { 0,0 };
 };
 
-#define MOUSE_NONE SIMPLEUI_CORE::MOUSE_NONE
-#define MOUSE_LEFT SIMPLEUI_CORE::MOUSE_BUTTON_LEFT
-#define MOUSE_RIGHT SIMPLEUI_CORE::MOUSE_BUTTON_RIGHT
-#define MOUSE_MIDDLE SIMPLEUI_CORE::MOUSE_BUTTON_MIDDLE
+struct WindowData {
+	int width = 1280;
+	int height = 720;
+	int FramerateCap = 0; // 0 - VSYNCED to current monitor, -1 - unlimited
+};
+
 using MouseButtonType = SIMPLEUI_CORE::MouseButton;
+
+inline constexpr MouseButtonType MOUSE_NONE = SIMPLEUI_CORE::MOUSE_NONE;
+inline constexpr MouseButtonType MOUSE_LEFT = SIMPLEUI_CORE::MOUSE_BUTTON_LEFT;
+inline constexpr MouseButtonType MOUSE_RIGHT = SIMPLEUI_CORE::MOUSE_BUTTON_RIGHT;
+inline constexpr MouseButtonType MOUSE_MIDDLE = SIMPLEUI_CORE::MOUSE_BUTTON_MIDDLE;
 
 struct RoundRectData {
 	// Base rectangle data
@@ -385,10 +370,6 @@ public:
 	void Disconnect();
 };
 
-namespace Tasks {
-	class Task;
-}
-
 template<typename F>
 struct function_traits : function_traits<decltype(&F::operator())> {};
 
@@ -425,7 +406,7 @@ struct InstanceCallback {
 			};
 		} else {
 			std::string t = typeid(typename function_traits<std::decay_t<F>>::template arg<0>).name();
-			std::cout << RED_ANSI << "Can't create function (" << t << "), expected types: (Instance*, ?Instance*)" << DEFAULT_ANSI << std::endl;
+			SUI_LOG(SIMPLEUI_LOG::Error, "Can't create function (" << t << "), expected types: (Instance*, ?Instance*)");
 		}
 	}
 
@@ -581,17 +562,17 @@ namespace FT_TextManagement {
 		Atlas* atlas = nullptr;
 	};
 
-	struct LineSpan {
-		float baseW;
-		int count;
-		int quadStart;
-	};
-
 	struct LineLayout {
 		std::string text;
 		std::vector<Quad> quads;
 		float w = 0;
 		int count = 0;
+	};
+
+	struct LineSpan {
+		std::shared_ptr<const LineLayout> line;
+		int quadStart;
+		size_t begin;
 	};
 
 	struct Layout {
@@ -625,8 +606,9 @@ namespace FT_TextManagement {
 		int NextCluster(const int* cps, int count, int i, int& faceOut);
 		Glyph Rasterize(int f, unsigned int gid);
 	public:
-		std::unordered_map<uint64_t, LineLayout> lineCache;
+		std::unordered_map<uint64_t, std::shared_ptr<LineLayout>> lineCache;
 		std::unordered_map<uint64_t, Layout> bigLayouts;
+		uint64_t lastBigKey = 0;
 		std::unordered_map<uint64_t, Layout> layouts;
 		std::vector<Shaped> shScratch;
 
@@ -646,7 +628,7 @@ namespace FT_TextManagement {
 	};
 
 	bool CreateFont(const std::string& name, const std::vector<std::string>& paths, int size = 64);
-	const LineLayout& GetLine(FT_Font& font, std::string_view sv);
+	std::shared_ptr<const FT_TextManagement::LineLayout> GetLine(FT_Font& font, std::string_view sv);
 	const Layout& GetLayout(FT_Font& font, const char* text);
 	SIMPLEUI_CORE::Vector2 MeasureTextEx(FT_Font& font, const char* text, float size, int spacing);
 
@@ -670,19 +652,28 @@ struct RectInstance {
 	float gradUse;
 };
 
+namespace Tasks {
+	class Task;
+}
+
 struct SIMPLEUI_CONTEXT {
 	friend void SetSimpleUIContext(int);
+	friend void DeleteSimpleUIContext(int);
+	friend int CreateSimpleUIContext();
+	friend void AwakeRender(int);
+	friend void OneTimeAwakeRender(int);
 private:
-	int CoreContextID = 0;
-public:
-	
-	SIMPLEUI_CONTEXT() {
+	int CoreContextID = -1;
+
+	SIMPLEUI_CONTEXT(int cid) : ContextID(cid) {
     	CoreContextID = SIMPLEUI_CORE::CreateCoreContext();
 	}
 
 	~SIMPLEUI_CONTEXT() {
     	SIMPLEUI_CORE::DeleteCoreContext(CoreContextID);
 	}
+public:	
+	const int ContextID = -1;
 
 	Instance* root = nullptr;
 
@@ -722,6 +713,9 @@ public:
 	SIMPLEUI_CORE::Vector2 windowMinimalSize = { 0,0 };
 	SIMPLEUI_CORE::Vector2 changeWindowSize = { 0,0 };
 	WaitEventCondition rcondition = WaitEventCondition::SKIP_NOT_VISIBLE;
+	bool renderAlways = false;
+	bool oneTimeNow = false;
+	bool oneTimeFocused = false;
 	bool mouseOnWindow;
 	static constexpr const char* BASIC_FONT_NAME = "InterRegular";
 	static constexpr const char* DEBUG_MENU_FONT_NAME = "RobotoMono";
@@ -759,8 +753,6 @@ public:
 	std::vector<FT_TextManagement::FT_Font> Fonts;
 	std::unordered_map<std::string, int> FontsIndexes;
 
-	std::vector<TextLabel*> textLabelsToUpdateTexture;
-
 	SIMPLEUI_CORE::Color windowColor = { 255,255,255,255 };
 
 	std::vector<std::tuple<std::string, std::string, int>> queuedFonts;
@@ -790,6 +782,10 @@ public:
 
 	void SetWindowSize(int newW, int newH);
 	void SetWindowPosition(int newX, int newY);
+	void SetWindowIcon(const std::string& name);
+	void SetWindowIcon(const SIMPLEUI_CORE::Image& icon);
+	SIMPLEUI_CORE::Vector2 GetWindowSize();
+	SIMPLEUI_CORE::Vector2 GetWindowPosition();
 	void SetMinimalWindowSize(int newX, int newY);
 	void ChangeWindowColor(SIMPLEUI_CORE::Color c);
 	void SetWindowRenderCondition(WaitEventCondition);
@@ -1080,13 +1076,13 @@ namespace Animate {
 		template<typename T, typename Y>
 		static Animation* Create(T* ptr, float time, Y endValue, Function func = Linear, Ease ease = In) {
 			if (!is_castable_v<Y, T>) {
-				std::cout << RED_ANSI << "Animate, unacceptable types" << DEFAULT_ANSI << std::endl;
+				SUI_LOG(SIMPLEUI_LOG::Error, "Animate, unacceptable types");
 				return nullptr;
 			}
 
 			AnimationType type = ConvertAnimationType<T>();
 			if (type == AnimationType::NONE) {
-				std::cout << RED_ANSI << "Animate, unacceptable type" << DEFAULT_ANSI << std::endl;
+				SUI_LOG(SIMPLEUI_LOG::Error, "Animate, unacceptable type");
 				return nullptr;
 			}
 
@@ -1138,18 +1134,18 @@ namespace Animate {
 		template<typename T, typename Y>
 		static SafeAnimation* Create(Instance* Link, T* ptr, float time, Y endValue, Function func = Linear, Ease ease = In) {
 			if (!Link) {
-				std::cout << YELLOW_ANSI << "Animate, SafeAnimation requires Instance" << DEFAULT_ANSI << std::endl;
+				SUI_LOG(SIMPLEUI_LOG::Warn, "Animate, SafeAnimation requires Instance");
 				return nullptr;
 			}
 
 			if (!is_castable_v<Y, T>) {
-				std::cout << RED_ANSI << "Animate, unacceptable types" << DEFAULT_ANSI << std::endl;
+				SUI_LOG(SIMPLEUI_LOG::Error, "Animate, unacceptable types");
 				return nullptr;
 			}
 
 			AnimationType type = ConvertAnimationType<T>();
 			if (type == AnimationType::NONE) {
-				std::cout << RED_ANSI << "Animate, unacceptable type" << DEFAULT_ANSI << std::endl;
+				SUI_LOG(SIMPLEUI_LOG::Error, "Animate, unacceptable type");
 				return nullptr;
 			}
 
@@ -1866,7 +1862,6 @@ class TextLabel : public Object2D {
 	bool lastMaxVisibleRight = false;
 	bool rebuildVisible = true;
 	bool allocFailed = false;
-	bool queued = false;
 	AtlasTexture cachedText{};
 	std::vector<int> charOffsets;
 
@@ -2152,26 +2147,28 @@ namespace SIMPLEUI_DEBUG {
 
 void UpdateHigher(Instance* StartInstance);
 
-struct WindowData {
-	int width = 1280;
-	int height = 720;
-	int FramerateCap = 0; // 0 - VSYNCED to current monitor
-};
-
-void SetWindowIcon(const std::string& name);
-bool SUI_InitNewWindow(Instance* StartInstance = nullptr, WindowData windowData = {1280, 720, 0}, const char* name = "simpleUI window", const char* iconName = "", unsigned int flags = FLAG_WINDOW_RESIZABLE);
+bool SUI_InitNewWindow(Instance* StartInstance = nullptr, WindowData windowData = {1280, 720, 0}, const char* name = "simpleUI window", const char* iconName = "", unsigned int flags = 0);
 void SUI_LoadPendings();
 void SUI_RenderFrame(Instance* StartInstance);
 void SUI_CleanUp();
-void StartNewWindow(Instance* StartInstance = nullptr, WindowData windowData = {1280, 720, 0}, const char* name = "simpleUI window", const char* iconName = "", unsigned int flags = FLAG_WINDOW_RESIZABLE);
+void StartNewWindow(Instance* StartInstance = nullptr, WindowData windowData = {1280, 720, 0}, const char* name = "simpleUI window", const char* iconName = "", unsigned int flags = 0);
 void StartInCurrentWindow(Instance* StartInstance = nullptr);
 bool SUI_InitEmbedded(SDL_Window* hostWindow = nullptr, int width = 0, int height = 0, GLADloadfunc glLoader = nullptr);
 void SUI_ShutdownEmbedded();
 void SetConsoleUTF8();
 
+// Sets flag for rendering the scene even when it shouldn't render by WaitEventCondition
+// If no parameter (contextID) then sets flag to GetCurrentContext()
+void AwakeRender(int contextID = -1);
 
+// Sets flag for rendering the scene even when it shouldn't render by WaitEventCondition
+// Flag will be automatically removed after user unfocus/hide window
+// If no parameter (contextID) then sets flag to GetCurrentContext()
+void OneTimeAwakeRender(int contextID = -1);
 
-
+// Removes flag for rendering the scene even when it shouldn't render by WaitEventCondition
+// If no parameter (contextID) then removes flag from GetCurrentContext()
+void SleepRender(int contextID = -1);
 
 
 

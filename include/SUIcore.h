@@ -58,9 +58,84 @@
     #define RAD2DEG (180.0f/PI)
 #endif
 
-#ifndef GL_CONTEXT_LOST
-	#define GL_CONTEXT_LOST 0x0507
+#include <iostream>
+#include <sstream>
+
+#ifdef _WIN32
+	#ifndef _WIN32_WINNT
+		#define _WIN32_WINNT 0x0600
+	#endif
+	#ifndef WIN32_LEAN_AND_MEAN
+		#define WIN32_LEAN_AND_MEAN
+	#endif
+	#include <windows.h>
 #endif
+
+namespace SIMPLEUI_LOG {
+	enum Level : int { Debug, Info, Warn, Error };
+
+	inline Level& level() {
+		static Level value = Debug;
+		return value;
+	}
+
+	inline bool& ansiColorsEnabled() {
+		static bool value = [] {
+			#ifdef _WIN32
+				const char* wt = std::getenv("WT_SESSION");
+				const char* conv = std::getenv("ConEmuANSI");
+				const char* ansi = std::getenv("ANSICON");
+				if (wt or (conv and _stricmp(conv, "ON") == 0) or ansi) return true;
+				const char* term = std::getenv("TERM");
+				return term and _stricmp(term, "xterm") == 0;
+			#else
+				const char* term = std::getenv("TERM");
+				if (!term) return true;
+				return _stricmp(term, "dumb") != 0;
+			#endif
+		}();
+		return value;
+	}
+
+	inline void enableAnsiColors(bool enabled = true) { ansiColorsEnabled() = enabled; }
+
+	inline const char* colorFor(Level lvl) {
+		if (!ansiColorsEnabled()) return "";
+		switch (lvl) {
+			case Error: return "\x1b[1;31m";
+			case Warn:  return "\x1b[33m";
+			case Info:  return "\x1b[36m";
+			default:    return "\x1b[90m";
+		}
+	}
+
+	inline const char* resetColor() {
+		return ansiColorsEnabled() ? "\x1b[0m" : "";
+	}
+
+	inline void initConsoleColors() {
+		#ifdef _WIN32
+			if (!ansiColorsEnabled()) return;
+			HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+			if (hOut == INVALID_HANDLE_VALUE) return;
+			DWORD mode = 0;
+			if (!GetConsoleMode(hOut, &mode)) return;
+			if (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) return;
+			SetConsoleMode(hOut, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+		#endif
+	}
+
+	inline void print(Level lvl, const std::ostringstream& oss) {
+		if (lvl < level()) return;
+
+		static constexpr const char* prefix[] = { "[debug] ", "[info] ", "[warn] ", "[error] " };
+		initConsoleColors();
+		std::cout << colorFor(lvl) << prefix[lvl] << resetColor();
+		std::cout << oss.str() << std::endl;
+	}
+}
+
+#define SUI_LOG(lvl, expr) do { std::ostringstream _oss; _oss << expr; SIMPLEUI_LOG::print(lvl, _oss); } while (0)
 
 namespace SIMPLEUI_CORE {
 
@@ -558,5 +633,6 @@ bool IsWindowFocused();
 
 // Makes thread sleep for N milliseconds (basic 50) and wakes up on user event. Returns true if woke up by user input, returns false if woke up after the timer
 bool WaitForEvent(int milliseconds = 50);
+void PushEvent(Context* c, const SDL_Event& e);
 
 }

@@ -23,7 +23,7 @@ int main() {
     header->TextAnchor = TextAnchorEnum::W;
     header->TextColor = Color{ 210, 220, 235, 255 };
     header->TextSize = 22;
-    header->Text = "ScrollFrame (20000 items) & Live GraphBuilder  |  Press F1 for FPS";
+    header->Text = "ScrollFrame (2000000 items) & Live GraphBuilder  |  Press F1 for FPS";
 
     ScrollFrame* list = ScrollFrame::New(root);
     list->Name = "BigList";
@@ -41,7 +41,7 @@ int main() {
     list->ScrollSpeedOffset = 500.0f;
     list->Animated = true;
 
-    constexpr int itemCount = 20000;
+    constexpr int itemCount = 2'000'000;
     constexpr float itemHeight = 36.0f;
     constexpr float itemGap = 6.0f;
     list->CanvasSize = Vector2{ 0.0f, 0.0f };

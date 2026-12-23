@@ -1,8 +1,10 @@
 #include <SUIcore.h>
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
+#include <sstream>
 
 namespace SIMPLEUI_CORE {
+
 
 void SetCoreContext(int contextID) {
     std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
@@ -134,17 +136,19 @@ bool ImageTypeSupported(const char* t) {
     return false;
 }
 
+#define SUI_LOG(lvl, expr) do { std::ostringstream _oss; _oss << expr; SIMPLEUI_LOG::print(lvl, _oss); } while (0)
+
 Image LoadImageFromMemory(const char* fileType, const unsigned char* fileData, int dataSize) {
     Image img = { nullptr, 0, 0 };
     if (!fileData or dataSize <= 0) return img;
     if (!ImageTypeSupported(fileType)) {
-        std::fprintf(stderr, "unsupported image type: %s\n", fileType);
+        SUI_LOG(SIMPLEUI_LOG::Error, "unsupported image type: " << fileType);
         return img;
     }
     int comp = 0;
     img.data = stbi_load_from_memory(fileData, dataSize, &img.width, &img.height, &comp, 4);
     if (!img.data) {
-        std::fprintf(stderr, "image decode failed: %s\n", stbi_failure_reason());
+        SUI_LOG(SIMPLEUI_LOG::Error, "image decode failed: " << stbi_failure_reason());
         img.width = img.height = 0;
     }
     return img;
@@ -154,13 +158,13 @@ Image LoadImage(const char* fileName) {
     Image img = { nullptr, 0, 0 };
     std::vector<unsigned char> bytes;
     if (!ReadAsset(fileName, bytes)) {
-        std::fprintf(stderr, "asset read failed: %s\n", fileName);
+        SUI_LOG(SIMPLEUI_LOG::Error, "asset read failed: " << fileName);
         return img;
     }
     int comp = 0;
     img.data = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &img.width, &img.height, &comp, 4);
     if (!img.data) {
-        std::fprintf(stderr, "image decode failed: %s (%s)\n", fileName, stbi_failure_reason());
+        SUI_LOG(SIMPLEUI_LOG::Error, "image decode failed: " << fileName << " (" << stbi_failure_reason() << ")");
         img.width = img.height = 0;
     }
     return img;
@@ -298,7 +302,7 @@ GLenum CheckGLError(const char* where) {
 
 		GLenum status = glCheckNamedFramebufferStatus(rt.id, GL_FRAMEBUFFER);
 		if (status != GL_FRAMEBUFFER_COMPLETE) {
-			std::fprintf(stderr, "framebuffer incomplete: 0x%x\n", status);
+			SUI_LOG(SIMPLEUI_LOG::Error, "framebuffer incomplete: 0x" << std::hex << status);
 			glDeleteFramebuffers(1, &rt.id);
 			glDeleteTextures(1, &rt.texture.id);
 			return {};
@@ -471,7 +475,7 @@ GLenum CheckGLError(const char* where) {
 
 		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
 		if (status != GL_FRAMEBUFFER_COMPLETE) {
-			std::fprintf(stderr, "framebuffer incomplete: 0x%x\n", status);
+			SUI_LOG(SIMPLEUI_LOG::Error, "framebuffer incomplete: 0x" << std::hex << status);
 			glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
 			glDeleteFramebuffers(1, &rt.id);
 			glDeleteTextures(1, &rt.texture.id);
@@ -572,7 +576,7 @@ GLuint CompileStage(GLenum type, const char* src) {
 	if (!ok) {
 		char log[2048];
 		glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
-		std::fprintf(stderr, "shader compile error:\n%s\n", log);
+		SUI_LOG(SIMPLEUI_LOG::Error, "shader compile error:\n" << log);
 		glDeleteShader(sh);
 		return 0;
 	}
@@ -600,7 +604,7 @@ Shader LoadShaderFromMemory(const char* vs, const char* fs) {
 	if (!ok) {
 		char log[2048];
 		glGetProgramInfoLog(p, sizeof(log), nullptr, log);
-		std::fprintf(stderr, "program link error:\n%s\n", log);
+		SUI_LOG(SIMPLEUI_LOG::Error, "program link error:\n" << log);
 		glDeleteProgram(p);
 		return { 0 };
 	}
@@ -915,7 +919,7 @@ static SDL_WindowID EventWindowID(const SDL_Event& e) {
     }
 }
 
-static void PushEvent(Context* c, const SDL_Event& e) {
+void PushEvent(Context* c, const SDL_Event& e) {
     QueuedEvent q{ e, {} };
     if (e.type == SDL_EVENT_TEXT_INPUT and e.text.text) q.text = e.text.text;
     if (e.type == SDL_EVENT_TEXT_EDITING and e.edit.text) q.text = e.edit.text;
@@ -1479,7 +1483,7 @@ void InitWindow(int width, int height, const std::string& name) {
 	#endif
 
 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
-		std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+		SUI_LOG(SIMPLEUI_LOG::Error, "SDL_Init failed: " << SDL_GetError());
 		return;
 	}
 
@@ -1524,7 +1528,7 @@ void InitWindow(int width, int height, const std::string& name) {
     GetCurrentCoreContext()->window = SDL_CreateWindow(name.c_str(), width, height, winFlags);
 
 	if (!GetCurrentCoreContext()->window) {
-		std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+		SUI_LOG(SIMPLEUI_LOG::Error, "SDL_CreateWindow failed: " << SDL_GetError());
 		SDL_QuitSubSystem(SDL_INIT_VIDEO);
 		return;
 	}
@@ -1544,7 +1548,7 @@ void InitWindow(int width, int height, const std::string& name) {
 
 	GetCurrentCoreContext()->glContext = SDL_GL_CreateContext(GetCurrentCoreContext()->window);
 	if (!GetCurrentCoreContext()->glContext) {
-		std::fprintf(stderr, "SDL_GL_CreateContext failed: %s\n", SDL_GetError());
+		SUI_LOG(SIMPLEUI_LOG::Error, "SDL_GL_CreateContext failed: " << SDL_GetError());
 		{
 			std::lock_guard<std::mutex> lk(_contextCoreManagementMutex);
 			_windowOwners.erase(SDL_GetWindowID(GetCurrentCoreContext()->window));
@@ -1559,12 +1563,12 @@ void InitWindow(int width, int height, const std::string& name) {
 	SDL_GL_SetSwapInterval((GetCurrentCoreContext()->configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
 
 	if (!SUI_GLAD_LOAD((GLADloadfunc)SDL_GL_GetProcAddress)) {
-		std::fprintf(stderr, "gladLoadGL failed\n");
+		SUI_LOG(SIMPLEUI_LOG::Error, "gladLoadGL failed");
 		CloseWindow();
 		return;
 	}
 
-	std::cout << glGetString(GL_VERSION) << std::endl;
+	SUI_LOG(SIMPLEUI_LOG::Info, "GL version: " << glGetString(GL_VERSION));
 
 	#ifndef GLES30
 		if (GetCurrentCoreContext()->configFlags & FLAG_MSAA_4X_HINT) {
@@ -1595,7 +1599,7 @@ void restoreGPUcontext() {
 
 	if (!GetCurrentCoreContext()->window) return;
 
-	std::fprintf(stdout, "restoreGPUcontext: context restore started\n");
+	SUI_LOG(SIMPLEUI_LOG::Info, "restoreGPUcontext: context restore started");
 
 	if (GetCurrentCoreContext()->ownsWindow) {
 		if (GetCurrentCoreContext()->glContext) {
@@ -1605,11 +1609,11 @@ void restoreGPUcontext() {
 
 		GetCurrentCoreContext()->glContext = SDL_GL_CreateContext(GetCurrentCoreContext()->window);
 		if (!GetCurrentCoreContext()->glContext) {
-			std::fprintf(stderr, "restoreGPUcontext: SDL_GL_CreateContext failed: %s\n", SDL_GetError());
+			SUI_LOG(SIMPLEUI_LOG::Error, "restoreGPUcontext: SDL_GL_CreateContext failed: " << SDL_GetError());
 			return;
 		}
 		if (!SDL_GL_MakeCurrent(GetCurrentCoreContext()->window, GetCurrentCoreContext()->glContext)) {
-			std::fprintf(stderr, "restoreGPUcontext: SDL_GL_MakeCurrent failed: %s\n", SDL_GetError());
+			SUI_LOG(SIMPLEUI_LOG::Error, "restoreGPUcontext: SDL_GL_MakeCurrent failed: " << SDL_GetError());
 			return;
 		}
 		SDL_GL_SetSwapInterval((GetCurrentCoreContext()->configFlags & FLAG_VSYNC_HINT) ? 1 : 0);
@@ -1619,7 +1623,7 @@ void restoreGPUcontext() {
 	}
 
 	if (!SUI_GLAD_LOAD((GLADloadfunc)SDL_GL_GetProcAddress)) {
-		std::fprintf(stderr, "restoreGPUcontext: glad reload failed\n");
+		SUI_LOG(SIMPLEUI_LOG::Error, "restoreGPUcontext: glad reload failed");
 		return;
 	}
 

@@ -333,7 +333,7 @@ int GraphBuilder::GetThickness(size_t seqID) {
 const std::vector<long double>& GraphBuilder::GetSequenceValues(size_t id) const {
     auto it = sequences.find(id);
     if (it != sequences.end()) return it->second->sequence;
-    SIMPLEUI_THROW(std::string("Sequence with id ") + std::to_string(id) + " was not found");
+    SIMPLEUI_THROW_WITH_INFO(std::string("Sequence with id ") + std::to_string(id) + " was not found", __LINE__, __FILE__);
 }
 
 void GraphBuilder::MinimalValueToTextFunction(std::function<std::string(long double)> f) {
